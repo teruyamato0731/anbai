@@ -1,0 +1,198 @@
+use rclrs::*;
+use ros_env::rcl_interfaces::{
+    msg::ParameterValue,
+    srv::{GetParameters, GetParameters_Request, GetParameters_Response, ListParameters,
+          ListParameters_Request, ListParameters_Response},
+};
+use std::{
+    error::Error,
+    io::{self, Write},
+    process::ExitCode,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node";
+const DISCOVERY: Duration = Duration::from_secs(5);
+const RESPONSE: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command<'a> {
+    Help,
+    Nodes,
+    Fetch(&'a str),
+}
+
+fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str> {
+    match args {
+        [] | ["--help" | "-h"] => Ok(Command::Help),
+        ["nodes"] => Ok(Command::Nodes),
+        ["fetch", fqn] if valid_fqn(fqn) => Ok(Command::Fetch(fqn)),
+        ["fetch", _] => Err("fetch requires a fully qualified ROS node name, e.g. /robot/controller"),
+        _ => Err("unknown command or incorrect arguments"),
+    }
+}
+
+fn valid_fqn(name: &str) -> bool {
+    name.strip_prefix('/').is_some_and(|path| {
+        path.split('/').all(|part| {
+            let mut bytes = part.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    })
+}
+
+fn fqn(namespace: &str, name: &str) -> String {
+    format!("{}/{name}", namespace.trim_end_matches('/'))
+}
+
+// Keep the service request and reply types explicit at each call site.
+macro_rules! read_service {
+    ($executor:expr, $node:expr, $target:expr, $suffix:literal, $service:ty, $reply:ty, $request:expr) => {{
+        let service_name = format!("{}/{}", $target, $suffix);
+        let client = $node.create_client::<$service>(service_name.as_str())?;
+        let end = Instant::now() + DISCOVERY;
+        while !client.service_is_ready()? {
+            if Instant::now() >= end {
+                return Err(format!("service discovery timed out: {service_name}").into());
+            }
+            $executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+        }
+        let (tx, rx) = mpsc::channel();
+        let pending = client.call_then($request, move |response: $reply| {
+            let _ = tx.send(response);
+        }).map_err(|e| format!("request could not be sent to {service_name}: {e:?}"))?;
+        $executor.spin(SpinOptions::new().timeout(RESPONSE).until_promise_resolved(pending))
+            .timeout_ok().first_error()?;
+        rx.try_recv().map_err(|_| format!("response timed out: {service_name}"))?
+    }};
+}
+
+fn render(value: &ParameterValue) -> Result<(&'static str, String)> {
+    let formatted = match value.type_ {
+        0 => ("not_set", String::new()),
+        1 => ("bool", format!("{}", value.bool_value)),
+        2 => ("integer", format!("{}", value.integer_value)),
+        3 => ("double", format!("{:?}", value.double_value)),
+        4 => ("string", format!("{:?}", value.string_value)),
+        5 => ("byte_array", format!("{:?}", value.byte_array_value)),
+        6 => ("bool_array", format!("{:?}", value.bool_array_value)),
+        7 => ("integer_array", format!("{:?}", value.integer_array_value)),
+        8 => ("double_array", format!("{:?}", value.double_array_value)),
+        9 => ("string_array", format!("{:?}", value.string_array_value)),
+        kind => return Err(format!("unknown ROS parameter type: {kind}").into()),
+    };
+    Ok(formatted)
+}
+
+fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
+    if command == Command::Help {
+        writeln!(out, "{USAGE}")?;
+        return Ok(());
+    }
+
+    let context = Context::default_from_env()?;
+    let mut executor = context.create_basic_executor();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let local_name = format!("anbai_cli_{}_{now}", std::process::id());
+    let node = executor.create_node(local_name.as_str())?;
+
+    // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
+    let discovery_window = match command {
+        Command::Nodes => Duration::from_secs(2),
+        Command::Fetch(_) => Duration::from_millis(300),
+        Command::Help => unreachable!(),
+    };
+    let end = Instant::now() + discovery_window;
+    while Instant::now() < end {
+        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+    }
+    let mut names: Vec<_> = node.get_node_names()?.into_iter()
+        .filter(|entry| entry.name != local_name)
+        .map(|entry| fqn(&entry.namespace, &entry.name))
+        .collect();
+    names.sort_unstable();
+
+    if command == Command::Nodes {
+        for name in names {
+            writeln!(out, "{name}")?;
+        }
+        return Ok(());
+    }
+    let Command::Fetch(target) = command else { unreachable!() };
+    if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
+        return Err(format!("multiple visible nodes match {target}").into());
+    }
+
+    let listed = read_service!(executor, node, target, "list_parameters",
+        ListParameters, ListParameters_Response,
+        ListParameters_Request { prefixes: vec![], depth: 0 });
+    let mut parameters = listed.result.names;
+    parameters.sort_unstable();
+    parameters.dedup();
+    if parameters.is_empty() {
+        return Ok(());
+    }
+    let reply = read_service!(executor, node, target, "get_parameters",
+        GetParameters, GetParameters_Response,
+        GetParameters_Request { names: parameters.clone() });
+    if parameters.len() != reply.values.len() {
+        return Err(format!("parameter response length mismatch from {target}").into());
+    }
+    let rendered = reply.values.iter().map(render).collect::<Result<Vec<_>>>()?;
+    for (name, (kind, value)) in parameters.iter().zip(rendered) {
+        writeln!(out, "{name:?}\t{kind}\t{value}")?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(args) = args.iter().map(|arg| arg.to_str()).collect::<Option<Vec<_>>>() else {
+        eprintln!("anbai: arguments must be valid UTF-8");
+        return ExitCode::from(2);
+    };
+    let command = match parse(&args) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("anbai: {message}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(command, io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("anbai: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_only_absolute_fetch_targets() {
+        assert_eq!(parse(&["fetch", "/robot/controller"]), Ok(Command::Fetch("/robot/controller")));
+        for invalid in ["robot/controller", "/", "/robot/", "/robot//controller", "/a-b", "/a/9", "/a/../b", "/a/~"] {
+            assert!(parse(&["fetch", invalid]).is_err(), "{invalid}");
+        }
+        assert!(parse(&["push", "/robot/controller"]).is_err());
+        assert!(parse(&["nodes", "extra"]).is_err());
+    }
+
+    #[test]
+    fn names_and_parameter_values_are_unambiguous() {
+        assert_eq!(fqn("/", "controller"), "/controller");
+        assert_eq!(fqn("/robot", "controller"), "/robot/controller");
+        let value = ParameterValue { type_: 4, string_value: "x\ny\tz".into(), ..Default::default() };
+        assert_eq!(render(&value).unwrap(), ("string", "\"x\\ny\\tz\"".into()));
+        let empty = ParameterValue { type_: 7, ..Default::default() };
+        assert_eq!(render(&empty).unwrap(), ("integer_array", "[]".into()));
+        assert!(render(&ParameterValue { type_: 255, ..Default::default() }).is_err());
+    }
+}
