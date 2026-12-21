@@ -1,0 +1,47 @@
+name: ROS 2 CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  amd64:
+    name: ROS 2 ${{ matrix.distro }} / AMD64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Jazzy
+            image: ros:jazzy-ros-base-noble
+          - distro: Lyrical
+            image: ros:lyrical-ros-base-resolute
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build locked dependencies and run unit tests
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          docker pull "$ROS_IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE"
+          docker build --build-arg ROS_IMAGE="$ROS_IMAGE" -f .github/ci/Dockerfile -t anbai-builder .
+          docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-builder bash -ec '
+            cp -r /checkout/. /tmp/anbai
+            cd /tmp/anbai
+            cargo test --locked
+            cargo build --locked
+            cp target/debug/anbai /out/anbai
+          '
+      - name: Run binary in unmodified ROS base image
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network none -e ROS_DOMAIN_ID=81 \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+            "$ROS_IMAGE" timeout --kill-after=5 110 bash /tests/smoke.sh
