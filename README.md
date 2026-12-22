@@ -103,20 +103,27 @@ are changed and the command never writes its input file.
 ## Apply file values to one live node
 
 ```sh
-# Inspect the proposed updates; no write request is sent.
+# Show changes and ask for confirmation in a terminal (default: no).
 ./target/debug/anbai apply robot.yaml /robot/controller
-# Explicitly send the updates.
-./target/debug/anbai apply robot.yaml /robot/controller --execute
+# Inspect only; never send a write request.
+./target/debug/anbai apply robot.yaml /robot/controller --dry-run
+# Apply without asking, including from scripts.
+./target/debug/anbai apply robot.yaml /robot/controller --yes
 ```
 
 The same single-file, exact-selector YAML subset is used. All file parameters
 must already exist on the live node with the same ROS type; a missing name,
 NOT_SET or a type mismatch refuses the entire plan. Live-only parameters are
-not included. Matching file values are omitted from the request. A dry-run
-shows the proposed old/new values, and an empty plan sends no request even
-with `--execute`.
+not included. Matching file values are omitted from the request.
+`--dry-run` (`-n`) shows the proposed old/new values without writing.
+By default a nonempty plan is shown and confirmation is requested only
+when both stdin and stdout are terminals. Only an explicit `y` or `yes`
+proceeds; an empty answer, EOF, other input or a noninteractive session
+cancels with a nonzero status. Use `--yes` (`-y`) for unattended execution.
+The two flags are mutually exclusive. An empty plan sends no request and
+needs no confirmation.
 
-With `--execute`, the CLI sends **one** SetParametersAtomically request to the
+After confirmation or with `--yes`, the CLI sends **one** SetParametersAtomically request to the
 specified node, with typed values directly from the native ROS parser (not
 `ros2 param load`). A successful service response is followed by GetParameters
 for all file parameters; the command reports success only if they match.

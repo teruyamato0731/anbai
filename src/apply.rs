@@ -1,7 +1,7 @@
 //! Pure validation and readback logic for an explicit same-type atomic update.
 use crate::{Result, compare::same, render};
 use ros_env::rcl_interfaces::msg::{Parameter, ParameterValue};
-use std::{collections::BTreeMap, io::Write};
+use std::{collections::BTreeMap, io::{BufRead, Write}};
 
 type Parameters = BTreeMap<String, ParameterValue>;
 
@@ -30,11 +30,20 @@ pub(super) fn write_plan(changes: &[Parameter], live: &Parameters, mut out: impl
         let (_, after) = render(&p.value)?;
         Ok(format!("{:?}\t{kind}\t{before}\t{after}", p.name))
     }).collect::<Result<Vec<_>>>()?;
-    writeln!(out, "dry-run: {} parameter(s); no update sent", changes.len())?;
     for row in rows {
         writeln!(out, "{row}")?;
     }
     Ok(())
+}
+
+// An explicit affirmative response is required. Empty input and EOF cancel.
+pub(super) fn confirm(mut input: impl BufRead, mut out: impl Write) -> Result<bool> {
+    write!(out, "Apply these changes? [y/N] ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    let answer = answer.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
 pub(super) fn recheck(file: &Parameters, live: &Parameters, values: &[ParameterValue]) -> Result<()> {
@@ -71,6 +80,15 @@ mod tests {
     }
     fn text(value: &str) -> ParameterValue {
         ParameterValue { type_: 4, string_value: value.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn confirmation_requires_explicit_yes() {
+        for (input, expected) in [("y\n", true), (" YES \n", true), ("n\n", false), ("\n", false), ("", false), ("yeah\n", false)] {
+            let mut prompt = Vec::new();
+            assert_eq!(confirm(input.as_bytes(), &mut prompt).unwrap(), expected);
+            assert_eq!(prompt.as_slice(), b"Apply these changes? [y/N] ");
+        }
     }
 
     #[test]

@@ -13,17 +13,24 @@ use ros_env::rcl_interfaces::{
 use std::{
     collections::BTreeMap,
     error::Error,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai apply FILE /fully/qualified/node [--execute]";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApplyMode {
+    Confirm,
+    DryRun,
+    Yes,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
@@ -31,7 +38,7 @@ enum Command<'a> {
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
-    Apply(&'a str, &'a str, bool),
+    Apply(&'a str, &'a str, ApplyMode),
     Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
@@ -39,8 +46,11 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["nodes"] => Ok(Command::Nodes),
-        ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, false)),
-        ["apply", path, fqn, "--execute"] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, true)),
+        ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, ApplyMode::Confirm)),
+        ["apply", path, fqn, "--dry-run" | "-n"] | ["apply", "--dry-run" | "-n", path, fqn]
+            if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, ApplyMode::DryRun)),
+        ["apply", path, fqn, "--yes" | "-y"] | ["apply", "--yes" | "-y", path, fqn]
+            if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, ApplyMode::Yes)),
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
         ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) =>
             Ok(Command::Compare(path, fqn, true)),
@@ -105,7 +115,7 @@ fn render(value: &ParameterValue) -> Result<(&'static str, String)> {
     Ok(formatted)
 }
 
-fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
+fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<()> {
     if command == Command::Help {
         writeln!(out, "{USAGE}")?;
         return Ok(());
@@ -176,14 +186,25 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     };
     if let Some(file) = file {
         let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
-        if let Command::Apply(_, _, execute) = command {
+        if let Command::Apply(_, _, mode) = command {
             let plan = apply::plan(&file, &live)?;
-            if !execute {
+            if mode == ApplyMode::DryRun {
+                writeln!(out, "dry-run: {} parameter(s); no update sent", plan.len())?;
                 return apply::write_plan(&plan, &live, out);
             }
             if plan.is_empty() {
                 writeln!(out, "no changes; no request sent")?;
                 return Ok(());
+            }
+            if mode == ApplyMode::Confirm {
+                if !interactive {
+                    return Err("confirmation requires a terminal; use --dry-run to inspect or --yes to apply; no update sent".into());
+                }
+                writeln!(out, "Proposed changes to {target}: {} parameter(s)", plan.len())?;
+                apply::write_plan(&plan, &live, &mut out)?;
+                if !apply::confirm(io::stdin().lock(), &mut out)? {
+                    return Err("apply cancelled; no update sent".into());
+                }
             }
 
             // The ROS graph is only an observation. Abort when the target is
@@ -271,7 +292,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(command, io::stdout().lock()) {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    match run(command, io::stdout().lock(), interactive) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("anbai: {error}");
@@ -294,10 +316,15 @@ mod tests {
         assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller", "--differences-only"]), Ok(Command::Compare("robot.yaml", "/robot/controller", true)));
         assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
         assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
-        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", false)));
-        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller", "--execute"]), Ok(Command::Apply("robot.yaml", "/robot/controller", true)));
+        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", ApplyMode::Confirm)));
+        for (flag, mode) in [("--dry-run", ApplyMode::DryRun), ("-n", ApplyMode::DryRun), ("--yes", ApplyMode::Yes), ("-y", ApplyMode::Yes)] {
+            assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller", flag]), Ok(Command::Apply("robot.yaml", "/robot/controller", mode)));
+            assert_eq!(parse(&["apply", flag, "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", mode)));
+        }
+        assert!(parse(&["apply", "robot.yaml", "/robot/controller", "-n", "-y"]).is_err());
+        assert!(parse(&["apply", "robot.yaml", "/robot/controller", "--execute"]).is_err());
         assert!(parse(&["apply", "robot.yaml", "/robot/controller", "--force"]).is_err());
-        assert!(parse(&["apply", "robot.yaml", "relative", "--execute"]).is_err());
+        assert!(parse(&["apply", "robot.yaml", "relative", "--yes"]).is_err());
         assert!(parse(&["push", "/robot/controller"]).is_err());
         assert!(parse(&["nodes", "extra"]).is_err());
     }

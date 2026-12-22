@@ -28,15 +28,32 @@ cat >"$tmp/good.yaml" <<'YAML'
 YAML
 cp "$tmp/good.yaml" "$tmp/original"
 /anbai fetch /apply_test/target >"$tmp/before"
-/anbai apply "$tmp/good.yaml" /apply_test/target | tee "$tmp/plan"
+/anbai apply "$tmp/good.yaml" /apply_test/target --dry-run | tee "$tmp/plan"
+/anbai apply -n "$tmp/good.yaml" /apply_test/target | cmp - "$tmp/plan"
 grep -Fxq 'dry-run: 3 parameter(s); no update sent' "$tmp/plan"
 /anbai fetch /apply_test/target >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
 ! grep -q TARGET_SET_ENTERED "$tmp/fixture.log"
 
+# Piped affirmative input must not bypass the terminal requirement.
+status=0
+printf 'yes\n' | /anbai apply "$tmp/good.yaml" /apply_test/target >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 1 && ! -s "$tmp/out" ]]
+grep -F 'confirmation requires a terminal' "$tmp/error"
+! grep -q TARGET_SET_ENTERED "$tmp/fixture.log"
+
+interactive_apply() {
+  python3 /tests/confirm_pty.py "$1" "$2" "$3"
+}
+interactive_apply "$tmp/good.yaml" n 1
+interactive_apply "$tmp/good.yaml" '' 1
+! grep -q TARGET_SET_ENTERED "$tmp/fixture.log"
+/anbai fetch /apply_test/target >"$tmp/after"
+cmp "$tmp/before" "$tmp/after"
+
 refuse() {
   local status=0
-  /anbai apply "$1" "$2" --execute >"$tmp/out" 2>"$tmp/error" || status=$?
+  /anbai apply "$1" "$2" --yes >"$tmp/out" 2>"$tmp/error" || status=$?
   [[ $status == 1 && ! -s "$tmp/out" ]]
   grep -F "$3" "$tmp/error"
 }
@@ -52,7 +69,7 @@ printf '%s\n' '/apply_test/target:' '  ros__parameters:' '    gain: 20.0' '    l
 refuse "$tmp/reject.yaml" /apply_test/target 'atomic update rejected'
 /anbai fetch /apply_test/target >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
-/anbai apply "$tmp/good.yaml" /apply_test/target --execute | tee "$tmp/applied"
+/anbai apply "$tmp/good.yaml" /apply_test/target --yes | tee "$tmp/applied"
 grep -Fxq 'applied 3 parameter(s); verified 3 file parameter(s)' "$tmp/applied"
 /anbai fetch /apply_test/target >"$tmp/after"
 python3 - "$tmp/after" <<'PY'
@@ -66,9 +83,18 @@ assert values["label"] == ("string", '"012"'), values
 assert values["commands"] == ("string_array", '["yes", "1.25"]'), values
 assert values["untouched"] == ("integer", "42"), values
 PY
-/anbai apply "$tmp/good.yaml" /apply_test/target --execute | grep -Fxq 'no changes; no request sent'
+/anbai apply "$tmp/good.yaml" /apply_test/target --yes | grep -Fxq 'no changes; no request sent'
 [[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 2 ]]
 cmp "$tmp/good.yaml" "$tmp/original"
+
+# An affirmative terminal response really sends one update; check readback.
+sed 's/gain: 2.5/gain: 3.5/' "$tmp/good.yaml" >"$tmp/interactive.yaml"
+interactive_apply "$tmp/interactive.yaml" yes 0
+[[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 3 ]]
+/anbai fetch /apply_test/target | grep -Fxq $'"gain"\tdouble\t3.5'
+# No differences: the default works without a terminal or --yes.
+/anbai apply "$tmp/interactive.yaml" /apply_test/target | grep -Fxq 'no changes; no request sent'
+[[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 3 ]]
 
 printf '%s\n' '/apply_test/slow:' '  ros__parameters:' '    gain: 2' >"$tmp/slow.yaml"
 refuse "$tmp/slow.yaml" /apply_test/slow 'write outcome unknown: response timed out'
