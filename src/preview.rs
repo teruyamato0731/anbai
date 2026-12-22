@@ -243,13 +243,7 @@ fn typed(path: &Path, origins: &Origins) -> Result<Values> {
     Ok(maps)
 }
 
-pub(super) fn run(
-    path: &Path,
-    node: &str,
-    parameter: &str,
-    token: &str,
-    mut out: impl Write,
-) -> Result<()> {
+fn read_source(path: &Path) -> Result<String> {
     // Read a bounded, single snapshot. Parse the same snapshot, not the live source.
     if !fs::metadata(path)?.is_file() {
         return Err("YAML source must be a regular file".into());
@@ -265,6 +259,29 @@ pub(super) fn run(
     if source.contains('\0') {
         return Err("NUL in YAML source".into());
     }
+    Ok(source)
+}
+
+pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
+    let source = read_source(path)?;
+    let origins = origins(&source)?;
+    if !origins.contains_key(node) {
+        return Err("target node not found in YAML".into());
+    }
+    let scratch = Scratch::new()?;
+    let snapshot = scratch.0.join("before.yaml");
+    fs::write(&snapshot, &source)?;
+    typed(&snapshot, &origins)?.remove(node).ok_or_else(|| "target node not found".into())
+}
+
+pub(super) fn run(
+    path: &Path,
+    node: &str,
+    parameter: &str,
+    token: &str,
+    mut out: impl Write,
+) -> Result<()> {
+    let source = read_source(path)?;
     let before_origins = origins(&source)?;
     let location = before_origins
         .get(node)
