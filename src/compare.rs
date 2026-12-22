@@ -58,7 +58,7 @@ fn same(a: &ParameterValue, b: &ParameterValue) -> bool {
     }
 }
 
-pub(super) fn write_comparison(file: &Parameters, live: &Parameters, mut out: impl Write) -> Result<()> {
+pub(super) fn write_comparison(file: &Parameters, live: &Parameters, differences_only: bool, mut out: impl Write) -> Result<()> {
     let names: BTreeSet<_> = file.keys().chain(live.keys()).collect();
     // Complete all validation and formatting before emitting anything.
     let mut rows = Vec::new();
@@ -82,7 +82,11 @@ pub(super) fn write_comparison(file: &Parameters, live: &Parameters, mut out: im
                 None => "-".into(),
             })
         };
-        rows.push(format!("{name:?}\t{status}\t{}\t{}", field(a)?, field(b)?));
+        let file_field = field(a)?;
+        let live_field = field(b)?;
+        if !differences_only || status != "same" {
+            rows.push(format!("{name:?}\t{status}\t{file_field}\t{live_field}"));
+        }
     }
     for row in rows { writeln!(out, "{row}")?; }
     Ok(())
@@ -114,11 +118,21 @@ mod tests {
     }
 
     #[test]
+    fn differences_only_omits_all_equal_rows() {
+        let file = BTreeMap::from([("a".into(), into_ros(Value::Bool(true)).unwrap())]);
+        let mut out = Vec::new();
+        write_comparison(&file, &file, true, &mut out).unwrap();
+        assert!(out.is_empty());
+        write_comparison(&file, &file, false, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "\"a\"\tsame\tbool:true\tbool:true\n");
+    }
+
+    #[test]
     fn no_partial_output_if_a_ros_type_is_unknown() {
         let file = BTreeMap::from([("a".into(), into_ros(Value::Bool(true)).unwrap())]);
         let live = BTreeMap::from([("z".into(), ParameterValue { type_: 255, ..Default::default() })]);
         let mut out = Vec::new();
-        assert!(write_comparison(&file, &live, &mut out).is_err());
+        assert!(write_comparison(&file, &live, true, &mut out).is_err());
         assert!(out.is_empty());
     }
 }
