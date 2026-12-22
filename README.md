@@ -125,7 +125,9 @@ a confirmed response, the outcome is unknown: check with `compare` before
 deciding whether to retry. No automatic rollback or retry is attempted,
 including when an accepted update fails readback verification.
 
-The graph can show duplicate nodes but cannot establish permanent uniqueness.
+The CLI rechecks all file-parameter values immediately before sending and
+refuses if they changed since the initial plan. The graph can show duplicate
+nodes but cannot establish permanent uniqueness.
 The read, write and readback are separate service operations; ROS offers no
 compare-and-set guarantee here. Another writer or node restart can intervene.
 Use only on the intended node, when changing its parameters is safe. Files

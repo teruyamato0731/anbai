@@ -84,4 +84,9 @@ printf '%s\n' '/apply_test/mismatch:' '  ros__parameters:' '    gain: 2' >"$tmp/
 refuse "$tmp/mismatch.yaml" /apply_test/mismatch 'atomic update accepted, but readback verification failed'
 [[ $(grep -c MISMATCH_SET_ENTERED "$tmp/fixture.log") == 1 ]]
 /anbai fetch /apply_test/mismatch | grep -Fxq $'"gain"\tinteger\t1'
+printf '%s\n' '/apply_test/race:' '  ros__parameters:' '    gain: 2' >"$tmp/race.yaml"
+refuse "$tmp/race.yaml" /apply_test/race 'changed during preflight; no update sent'
+grep -Fxq PREFLIGHT_VALUE_CHANGED "$tmp/fixture.log"
+! grep -q RACE_SET_ENTERED "$tmp/fixture.log"
+/anbai fetch /apply_test/race | grep -Fxq $'"gain"\tinteger\t3'
 echo ANBAI_APPLY_SMOKE_PASS

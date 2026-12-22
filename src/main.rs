@@ -206,6 +206,18 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
                 executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
             }
 
+            // Recheck the preflight observation immediately before the request.
+            // No compare-and-set primitive exists, so a race can still occur.
+            let observed = read_service!(executor, node, target, "get_parameters",
+                GetParameters, GetParameters_Response,
+                GetParameters_Request { names: file.keys().cloned().collect() });
+            apply::recheck(&file, &live, &observed.values)?;
+            let count = node.get_node_names()?.iter()
+                .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+            if count != 1 {
+                return Err(format!("target graph entry changed before update: {target}; no update sent").into());
+            }
+
             // Send exactly once. Any unconfirmed response is ambiguous, even
             // if a later read happens to look unchanged.
             let count = plan.len();

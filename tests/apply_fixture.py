@@ -26,9 +26,9 @@ def validate(parameters):
 target.add_on_set_parameters_callback(validate)
 
 
-def custom_target(name, delay, apply):
+def custom_target(name, delay, apply, race=False):
     node = Node(name, namespace="/apply_test", start_parameter_services=False)
-    state = {"value": 1}
+    state = {"value": 1, "gets": 0}
 
     def list_values(request, response):
         response.result.names = ["gain"]
@@ -36,6 +36,10 @@ def custom_target(name, delay, apply):
 
     def get_values(request, response):
         assert request.names == ["gain"]
+        state["gets"] += 1
+        if race and state["gets"] == 2:
+            state["value"] = 3
+            print("PREFLIGHT_VALUE_CHANGED", flush=True)
         response.values = [ParameterValue(type=2, integer_value=state["value"])]
         return response
 
@@ -60,7 +64,8 @@ def custom_target(name, delay, apply):
 
 slow = custom_target("slow", 6.0, True)
 mismatch = custom_target("mismatch", 0.0, False)
-for node in (target, slow, mismatch):
+race = custom_target("race", 0.0, True, race=True)
+for node in (target, slow, mismatch, race):
     executor.add_node(node)
 print("APPLY_FIXTURE_READY", flush=True)
 executor.spin()

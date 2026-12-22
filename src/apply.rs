@@ -37,6 +37,19 @@ pub(super) fn write_plan(changes: &[Parameter], live: &Parameters, mut out: impl
     Ok(())
 }
 
+pub(super) fn recheck(file: &Parameters, live: &Parameters, values: &[ParameterValue]) -> Result<()> {
+    if file.len() != values.len() {
+        return Err("preflight readback count changed; no update sent".into());
+    }
+    for (name, current) in file.keys().zip(values) {
+        let initial = live.get(name).ok_or("missing preflight observation")?;
+        if !same(initial, current) {
+            return Err(format!("parameter {name:?} changed during preflight; no update sent").into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify(file: &Parameters, values: &[ParameterValue]) -> Result<()> {
     if file.len() != values.len() {
         return Err("unexpected readback count".into());
@@ -80,6 +93,15 @@ mod tests {
         assert!(plan(&file, &live).is_err());
         let live = BTreeMap::from([("a".into(), boolean(false)), ("b".into(), ParameterValue::default())]);
         assert!(plan(&file, &live).is_err());
+    }
+
+    #[test]
+    fn recheck_refuses_changed_or_disappeared_file_parameters() {
+        let file = BTreeMap::from([("a".into(), boolean(true)), ("b".into(), text("yes"))]);
+        let live = BTreeMap::from([("a".into(), boolean(false)), ("b".into(), text("old"))]);
+        assert!(recheck(&file, &live, &[boolean(false), text("old")]).is_ok());
+        assert!(recheck(&file, &live, &[boolean(true), text("old")]).is_err());
+        assert!(recheck(&file, &live, &[boolean(false), ParameterValue::default()]).is_err());
     }
 
     #[test]
