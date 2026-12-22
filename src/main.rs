@@ -18,7 +18,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -28,7 +28,7 @@ enum Command<'a> {
     Help,
     Nodes,
     Fetch(&'a str),
-    Compare(&'a str, &'a str),
+    Compare(&'a str, &'a str, bool),
     Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
@@ -36,7 +36,9 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["nodes"] => Ok(Command::Nodes),
-        ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn)),
+        ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
+        ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) =>
+            Ok(Command::Compare(path, fqn, true)),
         ["preview", path, fqn, parameter, token] if valid_fqn(fqn) =>
             Ok(Command::Preview(path, fqn, parameter, token)),
         ["fetch", fqn] if valid_fqn(fqn) => Ok(Command::Fetch(fqn)),
@@ -110,7 +112,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
 
     // Validate a bounded file snapshot before starting ROS discovery.
     let file = match command {
-        Command::Compare(path, target) => Some(compare::read_file(std::path::Path::new(path), target)?),
+        Command::Compare(path, target, _) => Some(compare::read_file(std::path::Path::new(path), target)?),
         _ => None,
     };
     let context = Context::default_from_env()?;
@@ -142,7 +144,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
         return Ok(());
     }
     let target = match command {
-        Command::Fetch(target) | Command::Compare(_, target) => target,
+        Command::Fetch(target) | Command::Compare(_, target, _) => target,
         _ => unreachable!(),
     };
     if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
@@ -168,7 +170,8 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     };
     if let Some(file) = file {
         let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
-        return compare::write_comparison(&file, &live, out);
+        let differences_only = matches!(command, Command::Compare(_, _, true));
+        return compare::write_comparison(&file, &live, differences_only, out);
     }
     let rendered = values.iter().map(render).collect::<Result<Vec<_>>>()?;
     for (name, (kind, value)) in parameters.iter().zip(rendered) {
@@ -209,7 +212,9 @@ mod tests {
         for invalid in ["robot/controller", "/", "/robot/", "/robot//controller", "/a-b", "/a/9", "/a/../b", "/a/~"] {
             assert!(parse(&["fetch", invalid]).is_err(), "{invalid}");
         }
-        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller"]), Ok(Command::Compare("robot.yaml", "/robot/controller")));
+        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller"]), Ok(Command::Compare("robot.yaml", "/robot/controller", false)));
+        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller", "--differences-only"]), Ok(Command::Compare("robot.yaml", "/robot/controller", true)));
+        assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
         assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
         assert!(parse(&["push", "/robot/controller"]).is_err());
         assert!(parse(&["nodes", "extra"]).is_err());

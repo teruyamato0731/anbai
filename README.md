@@ -75,6 +75,7 @@ or platform support is implied.
 
 ```sh
 ./target/debug/anbai compare robot.yaml /robot/controller
+./target/debug/anbai compare robot.yaml /robot/controller --differences-only
 ```
 
 The same validated exact-selector YAML subset is read with ROS's native
@@ -88,6 +89,7 @@ quoted parameter name, comparison result, file type/value, live type/value.
 "label"	type_mismatch	string:"yes"	bool:true
 ```
 
+Use `--differences-only` to omit matching rows without changing comparison semantics.
 Other statuses are `file_only` and `live_only`; absent values are shown as
 `-`. Live-only parameters include node defaults such as `use_sim_time`.
 An observed `not_set` type is distinct from an absent name. Supported
