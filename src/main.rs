@@ -1,3 +1,6 @@
+mod native;
+mod preview;
+
 use rclrs::*;
 use ros_env::rcl_interfaces::{
     msg::ParameterValue,
@@ -13,7 +16,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -23,12 +26,15 @@ enum Command<'a> {
     Help,
     Nodes,
     Fetch(&'a str),
+    Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
 fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str> {
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["nodes"] => Ok(Command::Nodes),
+        ["preview", path, fqn, parameter, token] if valid_fqn(fqn) =>
+            Ok(Command::Preview(path, fqn, parameter, token)),
         ["fetch", fqn] if valid_fqn(fqn) => Ok(Command::Fetch(fqn)),
         ["fetch", _] => Err("fetch requires a fully qualified ROS node name, e.g. /robot/controller"),
         _ => Err("unknown command or incorrect arguments"),
@@ -94,6 +100,10 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
         return Ok(());
     }
 
+    if let Command::Preview(path, node, parameter, token) = command {
+        return preview::run(std::path::Path::new(path), node, parameter, token, out);
+    }
+
     let context = Context::default_from_env()?;
     let mut executor = context.create_basic_executor();
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -104,7 +114,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
         Command::Fetch(_) => Duration::from_millis(300),
-        Command::Help => unreachable!(),
+        Command::Help | Command::Preview(..) => unreachable!(),
     };
     let end = Instant::now() + discovery_window;
     while Instant::now() < end {

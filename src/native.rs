@@ -1,0 +1,131 @@
+//! Private bridge for the installed ROS C YAML parser.
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr::NonNull;
+
+#[repr(C)]
+struct Item {
+    kind: i32,
+    name: *const c_char,
+    count: usize,
+    integer: i64,
+    real: f64,
+    string: *const c_char,
+}
+
+unsafe extern "C" {
+    fn anbai_read_open(path: *const c_char, node: *const c_char) -> *mut c_void;
+    fn anbai_read_close(handle: *mut c_void);
+    fn anbai_read_count(handle: *const c_void) -> usize;
+    fn anbai_read_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
+}
+
+struct Handle(NonNull<c_void>);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: open returned this unique owner; it is closed exactly once.
+        unsafe { anbai_read_close(self.0.as_ptr()) }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Value {
+    Bool(bool),
+    Int(i64),
+    Double(u64),
+    String(String),
+    Array(i32, Vec<Value>),
+}
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+impl Handle {
+    fn open(path: &Path, fqn: &str) -> Result<Self> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        let node = CString::new(fqn)?;
+        // SAFETY: both strings live for the call; the C side owns only parsed data.
+        NonNull::new(unsafe { anbai_read_open(path.as_ptr(), node.as_ptr()) })
+            .map(Self)
+            .ok_or_else(|| "could not read exact FQN".into())
+    }
+    fn item(&self, p: usize, e: usize) -> Result<Item> {
+        let mut item = Item {
+            kind: 0,
+            name: std::ptr::null(),
+            count: 0,
+            integer: 0,
+            real: 0.0,
+            string: std::ptr::null(),
+        };
+        // SAFETY: handle is alive, output storage is valid, C validates indexes.
+        if unsafe { anbai_read_item(self.0.as_ptr(), p, e, &mut item) } == 0 {
+            return Err("invalid or unsupported parameter".into());
+        }
+        Ok(item)
+    }
+    // Copy a borrowed native string before the owner drops. Only called with
+    // fields returned by item() for this handle.
+    fn copy_string(&self, ptr: *const c_char) -> Result<String> {
+        if ptr.is_null() {
+            return Err("null string".into());
+        }
+        // SAFETY: the C parser owns the NUL-terminated string while self lives.
+        Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
+    }
+    fn atom(&self, item: &Item) -> Result<Value> {
+        Ok(match item.kind {
+            1 | 6 => Value::Bool(item.integer != 0),
+            2 | 7 => Value::Int(item.integer),
+            3 | 8 if item.real.is_finite() => Value::Double(item.real.to_bits()),
+            4 | 9 => Value::String(self.copy_string(item.string)?),
+            _ => return Err("unsupported parameter or non-finite number".into()),
+        })
+    }
+    fn read(&self) -> Result<BTreeMap<String, Value>> {
+        let mut values = BTreeMap::new();
+        // SAFETY: the owned handle stays live for the entire iteration.
+        let count = unsafe { anbai_read_count(self.0.as_ptr()) };
+        for p in 0..count {
+            let first = self.item(p, 0)?;
+            let name = self.copy_string(first.name)?;
+            let value = if first.kind >= 6 {
+                let mut items = Vec::new();
+                for e in 0..first.count {
+                    let item = self.item(p, e)?;
+                    if item.kind != first.kind || item.count != first.count {
+                        return Err("inconsistent array".into());
+                    }
+                    items.push(self.atom(&item)?);
+                }
+                Value::Array(first.kind, items)
+            } else {
+                self.atom(&first)?
+            };
+            if values.insert(name, value).is_some() {
+                return Err("duplicate native parameter name".into());
+            }
+        }
+        if values.is_empty() {
+            return Err("empty parameter map".into());
+        }
+        Ok(values)
+    }
+}
+
+pub(super) fn read(path: &Path, fqn: &str) -> Result<BTreeMap<String, Value>> {
+    Handle::open(path, fqn)?.read()
+}
+
+impl Value {
+    pub(super) fn scalar_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Bool(_) => Some("bool"),
+            Self::Int(_) => Some("integer"),
+            Self::Double(_) => Some("double"),
+            Self::String(_) => Some("string"),
+            Self::Array(_, _) => None,
+        }
+    }
+}
