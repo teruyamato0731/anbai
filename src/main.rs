@@ -223,6 +223,21 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                     return Err("save cancelled; file not saved".into());
                 }
             }
+            // Service discovery can precede node graph discovery. Give the
+            // graph the same bounded observation window as apply, refusing duplicates.
+            let end = Instant::now() + DISCOVERY;
+            loop {
+                let count = node.get_node_names()?.iter()
+                    .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+                if count > 1 {
+                    return Err(format!("multiple visible nodes match {target}; file not saved").into());
+                }
+                if count == 1 { break; }
+                if Instant::now() >= end {
+                    return Err(format!("unique visible node unavailable: {target}; file not saved").into());
+                }
+                executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+            }
             // Check the live observation again immediately before file commit.
             // The ROS graph and the file replacement still have race windows.
             let observed = read_service!(executor, node, target, "get_parameters",
