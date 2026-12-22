@@ -1,7 +1,7 @@
 # anbai
 
 anbai (塩梅) is a ROS 2 parameter tool. It inspects the live ROS graph,
-reads node parameters, and can preview a local YAML scalar edit without saving it.
+reads node parameters, compares YAML to live parameters, and can preview a local YAML scalar edit without saving it.
 It does not set parameters, write YAML, or require a companion node on the target.
 
 ## Build and run
@@ -70,3 +70,30 @@ The small private C bridge is compiled against the installed ROS headers;
 a standard C compiler and archiver are required. No new ROS distribution
 or platform support is implied.
 
+
+## Compare YAML with a live node
+
+```sh
+./target/debug/anbai compare robot.yaml /robot/controller
+```
+
+The same validated exact-selector YAML subset is read with ROS's native
+types, then the node's parameters are fetched with ListParameters and
+GetParameters. Output is sorted by name with four tab-separated fields:
+quoted parameter name, comparison result, file type/value, live type/value.
+
+```text
+"enabled"	same	bool:true	bool:true
+"gain"	different	double:1.0	double:1.25
+"label"	type_mismatch	string:"yes"	bool:true
+```
+
+Other statuses are `file_only` and `live_only`; absent values are shown as
+`-`. Live-only parameters include node defaults such as `use_sim_time`.
+An observed `not_set` type is distinct from an absent name. Supported
+arrays are compared element by element, and finite doubles by exact bits
+(including signed zero). An ordinary mismatch is a successful inspection,
+not a command failure. Discovery, response and unsupported YAML errors
+still fail without partial comparison output. This is not an atomic
+snapshot; the live graph or values may change after reading. No settings
+are changed and the command never writes its input file.

@@ -52,4 +52,11 @@ jobs:
           docker run --rm --network none \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 60 bash /tests/preview.sh
-
+      - name: Compare live values with an unmodified YAML snapshot
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network none -e ROS_DOMAIN_ID=82 \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+            "$ROS_IMAGE" timeout --kill-after=5 110 bash /tests/compare.sh

@@ -1,4 +1,5 @@
 mod native;
+mod compare;
 mod preview;
 
 use rclrs::*;
@@ -8,6 +9,7 @@ use ros_env::rcl_interfaces::{
           ListParameters_Request, ListParameters_Response},
 };
 use std::{
+    collections::BTreeMap,
     error::Error,
     io::{self, Write},
     process::ExitCode,
@@ -16,7 +18,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -26,6 +28,7 @@ enum Command<'a> {
     Help,
     Nodes,
     Fetch(&'a str),
+    Compare(&'a str, &'a str),
     Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
@@ -33,6 +36,7 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["nodes"] => Ok(Command::Nodes),
+        ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn)),
         ["preview", path, fqn, parameter, token] if valid_fqn(fqn) =>
             Ok(Command::Preview(path, fqn, parameter, token)),
         ["fetch", fqn] if valid_fqn(fqn) => Ok(Command::Fetch(fqn)),
@@ -104,6 +108,11 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
         return preview::run(std::path::Path::new(path), node, parameter, token, out);
     }
 
+    // Validate a bounded file snapshot before starting ROS discovery.
+    let file = match command {
+        Command::Compare(path, target) => Some(compare::read_file(std::path::Path::new(path), target)?),
+        _ => None,
+    };
     let context = Context::default_from_env()?;
     let mut executor = context.create_basic_executor();
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -113,7 +122,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
-        Command::Fetch(_) => Duration::from_millis(300),
+        Command::Fetch(_) | Command::Compare(..) => Duration::from_millis(300),
         Command::Help | Command::Preview(..) => unreachable!(),
     };
     let end = Instant::now() + discovery_window;
@@ -132,7 +141,10 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
         }
         return Ok(());
     }
-    let Command::Fetch(target) = command else { unreachable!() };
+    let target = match command {
+        Command::Fetch(target) | Command::Compare(_, target) => target,
+        _ => unreachable!(),
+    };
     if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
         return Err(format!("multiple visible nodes match {target}").into());
     }
@@ -143,16 +155,22 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     let mut parameters = listed.result.names;
     parameters.sort_unstable();
     parameters.dedup();
-    if parameters.is_empty() {
-        return Ok(());
+    let values = if parameters.is_empty() {
+        Vec::new()
+    } else {
+        let reply = read_service!(executor, node, target, "get_parameters",
+            GetParameters, GetParameters_Response,
+            GetParameters_Request { names: parameters.clone() });
+        if parameters.len() != reply.values.len() {
+            return Err(format!("parameter response length mismatch from {target}").into());
+        }
+        reply.values
+    };
+    if let Some(file) = file {
+        let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
+        return compare::write_comparison(&file, &live, out);
     }
-    let reply = read_service!(executor, node, target, "get_parameters",
-        GetParameters, GetParameters_Response,
-        GetParameters_Request { names: parameters.clone() });
-    if parameters.len() != reply.values.len() {
-        return Err(format!("parameter response length mismatch from {target}").into());
-    }
-    let rendered = reply.values.iter().map(render).collect::<Result<Vec<_>>>()?;
+    let rendered = values.iter().map(render).collect::<Result<Vec<_>>>()?;
     for (name, (kind, value)) in parameters.iter().zip(rendered) {
         writeln!(out, "{name:?}\t{kind}\t{value}")?;
     }
@@ -191,6 +209,8 @@ mod tests {
         for invalid in ["robot/controller", "/", "/robot/", "/robot//controller", "/a-b", "/a/9", "/a/../b", "/a/~"] {
             assert!(parse(&["fetch", invalid]).is_err(), "{invalid}");
         }
+        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller"]), Ok(Command::Compare("robot.yaml", "/robot/controller")));
+        assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
         assert!(parse(&["push", "/robot/controller"]).is_err());
         assert!(parse(&["nodes", "extra"]).is_err());
     }
