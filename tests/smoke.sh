@@ -54,4 +54,9 @@ status=0
 /anbai fetch /test/disabled >"$tmp/disabled.out" 2>"$tmp/disabled.err" || status=$?
 [[ $status == 1 && ! -s $tmp/disabled.out ]]
 grep -Fxq 'anbai: service discovery timed out: /test/disabled/list_parameters' "$tmp/disabled.err"
+status=0
+/anbai fetch /test/slow >"$tmp/slow.out" 2>"$tmp/slow.err" || status=$?
+[[ $status == 1 && ! -s $tmp/slow.out ]] || { cat "$tmp/slow.err" >&2; exit 1; }
+grep -Fx 'anbai: response timed out: /test/slow/get_parameters' "$tmp/slow.err"
+grep -Fx 'SLOW_GET_ENTERED' "$tmp/fixture.log"
 echo ANBAI_READ_ONLY_SMOKE_PASS
