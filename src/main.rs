@@ -1,4 +1,5 @@
 mod native;
+mod apply;
 mod compare;
 mod preview;
 
@@ -6,7 +7,8 @@ use rclrs::*;
 use ros_env::rcl_interfaces::{
     msg::ParameterValue,
     srv::{GetParameters, GetParameters_Request, GetParameters_Response, ListParameters,
-          ListParameters_Request, ListParameters_Response},
+          ListParameters_Request, ListParameters_Response,
+          SetParametersAtomically, SetParametersAtomically_Request, SetParametersAtomically_Response},
 };
 use std::{
     collections::BTreeMap,
@@ -18,7 +20,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only]";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai apply FILE /fully/qualified/node [--execute]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -29,6 +31,7 @@ enum Command<'a> {
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
+    Apply(&'a str, &'a str, bool),
     Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
@@ -36,6 +39,8 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["nodes"] => Ok(Command::Nodes),
+        ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, false)),
+        ["apply", path, fqn, "--execute"] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, true)),
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
         ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) =>
             Ok(Command::Compare(path, fqn, true)),
@@ -112,7 +117,8 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
 
     // Validate a bounded file snapshot before starting ROS discovery.
     let file = match command {
-        Command::Compare(path, target, _) => Some(compare::read_file(std::path::Path::new(path), target)?),
+        Command::Compare(path, target, _) | Command::Apply(path, target, _) =>
+            Some(compare::read_file(std::path::Path::new(path), target)?),
         _ => None,
     };
     let context = Context::default_from_env()?;
@@ -124,7 +130,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
-        Command::Fetch(_) | Command::Compare(..) => Duration::from_millis(300),
+        Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) => Duration::from_millis(300),
         Command::Help | Command::Preview(..) => unreachable!(),
     };
     let end = Instant::now() + discovery_window;
@@ -144,7 +150,7 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
         return Ok(());
     }
     let target = match command {
-        Command::Fetch(target) | Command::Compare(_, target, _) => target,
+        Command::Fetch(target) | Command::Compare(_, target, _) | Command::Apply(_, target, _) => target,
         _ => unreachable!(),
     };
     if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
@@ -170,6 +176,66 @@ fn run(command: Command<'_>, mut out: impl Write) -> Result<()> {
     };
     if let Some(file) = file {
         let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
+        if let Command::Apply(_, _, execute) = command {
+            let plan = apply::plan(&file, &live)?;
+            if !execute {
+                return apply::write_plan(&plan, &live, out);
+            }
+            if plan.is_empty() {
+                writeln!(out, "no changes; no request sent")?;
+                return Ok(());
+            }
+
+            // The ROS graph is only an observation. Abort when the target is
+            // missing or duplicated; this is not a uniqueness guarantee.
+            let service_name = format!("{target}/set_parameters_atomically");
+            let client = node.create_client::<SetParametersAtomically>(service_name.as_str())?;
+            let end = Instant::now() + DISCOVERY;
+            loop {
+                let count = node.get_node_names()?.iter()
+                    .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+                if count > 1 {
+                    return Err(format!("multiple visible nodes match {target}; no update sent").into());
+                }
+                if count == 1 && client.service_is_ready()? {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Err(format!("write service or unique visible node unavailable: {service_name}; no update sent").into());
+                }
+                executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+            }
+
+            // Send exactly once. Any unconfirmed response is ambiguous, even
+            // if a later read happens to look unchanged.
+            let count = plan.len();
+            let (tx, rx) = mpsc::channel();
+            let pending = client.call_then(
+                SetParametersAtomically_Request { parameters: plan },
+                move |response: SetParametersAtomically_Response| {
+                    let _ = tx.send(response);
+                },
+            ).map_err(|e| format!("write outcome unknown after send attempt: {e:?}; compare before deciding whether to retry"))?;
+            executor.spin(SpinOptions::new().timeout(RESPONSE).until_promise_resolved(pending))
+                .timeout_ok().first_error()
+                .map_err(|e| format!("write outcome unknown: {e:?}; compare before deciding whether to retry"))?;
+            let response = rx.try_recv().map_err(|_| "write outcome unknown: response timed out; compare before deciding whether to retry")?;
+            if !response.result.successful {
+                return Err(format!("atomic update rejected: {:?}", response.result.reason).into());
+            }
+
+            // A successful response is not an atomic compare-and-set. Verify
+            // every file parameter and report any failure without compensating writes.
+            let readback = (|| -> Result<_> {
+                let reply = read_service!(executor, node, target, "get_parameters",
+                    GetParameters, GetParameters_Response,
+                    GetParameters_Request { names: file.keys().cloned().collect() });
+                apply::verify(&file, &reply.values)
+            })();
+            readback.map_err(|e| format!("atomic update accepted, but readback verification failed: {e}; no automatic retry or rollback"))?;
+            writeln!(out, "applied {count} parameter(s); verified {} file parameter(s)", file.len())?;
+            return Ok(());
+        }
         let differences_only = matches!(command, Command::Compare(_, _, true));
         return compare::write_comparison(&file, &live, differences_only, out);
     }
@@ -216,6 +282,10 @@ mod tests {
         assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller", "--differences-only"]), Ok(Command::Compare("robot.yaml", "/robot/controller", true)));
         assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
         assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
+        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", false)));
+        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller", "--execute"]), Ok(Command::Apply("robot.yaml", "/robot/controller", true)));
+        assert!(parse(&["apply", "robot.yaml", "/robot/controller", "--force"]).is_err());
+        assert!(parse(&["apply", "robot.yaml", "relative", "--execute"]).is_err());
         assert!(parse(&["push", "/robot/controller"]).is_err());
         assert!(parse(&["nodes", "extra"]).is_err());
     }

@@ -2,7 +2,7 @@
 
 anbai (塩梅) is a ROS 2 parameter tool. It inspects the live ROS graph,
 reads node parameters, compares YAML to live parameters, and can preview a local YAML scalar edit without saving it.
-It does not set parameters, write YAML, or require a companion node on the target.
+It can explicitly apply validated typed YAML values to an existing node. It does not write YAML or require a companion node on the target.
 
 ## Build and run
 
@@ -99,3 +99,34 @@ not a command failure. Discovery, response and unsupported YAML errors
 still fail without partial comparison output. This is not an atomic
 snapshot; the live graph or values may change after reading. No settings
 are changed and the command never writes its input file.
+
+## Apply file values to one live node
+
+```sh
+# Inspect the proposed updates; no write request is sent.
+./target/debug/anbai apply robot.yaml /robot/controller
+# Explicitly send the updates.
+./target/debug/anbai apply robot.yaml /robot/controller --execute
+```
+
+The same single-file, exact-selector YAML subset is used. All file parameters
+must already exist on the live node with the same ROS type; a missing name,
+NOT_SET or a type mismatch refuses the entire plan. Live-only parameters are
+not included. Matching file values are omitted from the request. A dry-run
+shows the proposed old/new values, and an empty plan sends no request even
+with `--execute`.
+
+With `--execute`, the CLI sends **one** SetParametersAtomically request to the
+specified node, with typed values directly from the native ROS parser (not
+`ros2 param load`). A successful service response is followed by GetParameters
+for all file parameters; the command reports success only if they match.
+A response rejection is reported, not retried. After a send attempt without
+a confirmed response, the outcome is unknown: check with `compare` before
+deciding whether to retry. No automatic rollback or retry is attempted,
+including when an accepted update fails readback verification.
+
+The graph can show duplicate nodes but cannot establish permanent uniqueness.
+The read, write and readback are separate service operations; ROS offers no
+compare-and-set guarantee here. Another writer or node restart can intervene.
+Use only on the intended node, when changing its parameters is safe. Files
+are never modified and there is no automatic sync.
