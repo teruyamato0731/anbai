@@ -7,6 +7,7 @@ fn run(command: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=native/parser.c");
+    println!("cargo:rerun-if-changed=native/files.c");
     println!("cargo:rerun-if-env-changed=AMENT_PREFIX_PATH");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=AR");
@@ -40,11 +41,17 @@ fn main() {
             .arg("-o")
             .arg(&object),
     );
+    let files = out.join("files.o");
+    run(
+        Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c", "native/files.c"])
+            .arg("-o").arg(&files),
+    );
     run(
         Command::new(env::var_os("AR").unwrap_or_else(|| "ar".into()))
             .arg("rcs")
             .arg(out.join("libanbai_read_bridge.a"))
-            .arg(&object),
+            .arg(&object).arg(&files),
     );
     println!("cargo:rustc-link-search=native={}", out.display());
     println!(

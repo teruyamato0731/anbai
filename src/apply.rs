@@ -37,8 +37,8 @@ pub(super) fn write_plan(changes: &[Parameter], live: &Parameters, mut out: impl
 }
 
 // An explicit affirmative response is required. Empty input and EOF cancel.
-pub(super) fn confirm(mut input: impl BufRead, mut out: impl Write) -> Result<bool> {
-    write!(out, "Apply these changes? [y/N] ")?;
+pub(super) fn confirm(mut input: impl BufRead, mut out: impl Write, prompt: &str) -> Result<bool> {
+    write!(out, "{prompt}")?;
     out.flush()?;
     let mut answer = String::new();
     input.read_line(&mut answer)?;
@@ -86,7 +86,7 @@ mod tests {
     fn confirmation_requires_explicit_yes() {
         for (input, expected) in [("y\n", true), (" YES \n", true), ("n\n", false), ("\n", false), ("", false), ("yeah\n", false)] {
             let mut prompt = Vec::new();
-            assert_eq!(confirm(input.as_bytes(), &mut prompt).unwrap(), expected);
+            assert_eq!(confirm(input.as_bytes(), &mut prompt, "Apply these changes? [y/N] ").unwrap(), expected);
             assert_eq!(prompt.as_slice(), b"Apply these changes? [y/N] ");
         }
     }

@@ -3,6 +3,7 @@ use crate::{
     native::{self, Value},
     valid_fqn,
 };
+use ros_env::rcl_interfaces::msg::Parameter;
 use oneyaml::{Document, NodeKind, NodeRef, ScalarStyle};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -263,15 +264,102 @@ fn read_source(path: &Path) -> Result<String> {
 }
 
 pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
-    let source = read_source(path)?;
-    let origins = origins(&source)?;
+    read_text(&read_source(path)?, node)
+}
+
+pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Value>> {
+    let origins = origins(source)?;
     if !origins.contains_key(node) {
         return Err("target node not found in YAML".into());
     }
     let scratch = Scratch::new()?;
     let snapshot = scratch.0.join("before.yaml");
-    fs::write(&snapshot, &source)?;
+    fs::write(&snapshot, source)?;
     typed(&snapshot, &origins)?.remove(node).ok_or_else(|| "target node not found".into())
+}
+
+// Render only supported ROS scalars; the native parser must reproduce every
+// exact typed value before any candidate can be committed.
+fn save_token(value: &Value, location: &Location) -> Result<String> {
+    match (value, location.style) {
+        (Value::Bool(v), Some(ScalarStyle::Plain)) => Ok(v.to_string()),
+        (Value::Int(v), Some(ScalarStyle::Plain)) => Ok(v.to_string()),
+        (Value::Double(bits), Some(ScalarStyle::Plain)) => {
+            let value = f64::from_bits(*bits);
+            if !value.is_finite() { return Err("non-finite double cannot be saved".into()); }
+            // Display emits the round-trip decimal without exponent notation.
+            let mut token = value.to_string();
+            if !token.contains('.') { token.push_str(".0"); }
+            Ok(token)
+        }
+        (Value::String(s), Some(ScalarStyle::SingleQuoted)) => {
+            if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+                return Err("single-quoted string cannot preserve a control or line break".into());
+            }
+            Ok(format!("'{}'", s.replace('\'', "''")))
+        }
+        (Value::String(s), Some(ScalarStyle::DoubleQuoted)) => {
+            use std::fmt::Write as _;
+            let mut token = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '\0' => return Err("embedded NUL cannot be saved".into()),
+                    '\\' => token.push_str("\\\\"),
+                    '"' => token.push_str("\\\""),
+                    '\n' => token.push_str("\\n"),
+                    '\r' => token.push_str("\\r"),
+                    '\t' => token.push_str("\\t"),
+                    c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                        write!(token, "\\u{:04x}", c as u32)?;
+                    }
+                    c => token.push(c),
+                }
+            }
+            token.push('"');
+            Ok(token)
+        }
+        _ => Err("unsupported changed source form; save supports existing canonical scalars only".into()),
+    }
+}
+
+pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) -> Result<String> {
+    let before_origins = origins(source)?;
+    let locations = before_origins.get(target).ok_or("target node not found in YAML")?;
+    let scratch = Scratch::new()?;
+    let before = scratch.0.join("before.yaml");
+    let after = scratch.0.join("after.yaml");
+    fs::write(&before, source)?;
+    let mut expected = typed(&before, &before_origins)?;
+    let target_values = expected.get_mut(target).ok_or("missing target map")?;
+    let mut edits = Vec::new();
+    for change in changes {
+        let old = target_values.get(&change.name).ok_or("missing original ROS value")?;
+        let new = match change.value.type_ {
+            1 => Value::Bool(change.value.bool_value),
+            2 => Value::Int(change.value.integer_value),
+            3 => Value::Double(change.value.double_value.to_bits()),
+            4 => Value::String(change.value.string_value.clone()),
+            _ => return Err("changed arrays and other nonscalar parameters are not supported by save".into()),
+        };
+        if old.scalar_type().is_none() || old.scalar_type() != new.scalar_type() || old == &new {
+            return Err("invalid save edit type or unchanged value".into());
+        }
+        let location = locations.get(&change.name).ok_or("missing source origin")?;
+        let token = save_token(&new, location)?;
+        edits.push((location, token));
+        target_values.insert(change.name.clone(), new);
+    }
+    edits.sort_unstable_by_key(|(location, _)| std::cmp::Reverse(location.span.start));
+    let mut candidate = source.to_owned();
+    for (location, token) in edits {
+        candidate = replace(&candidate, location, &token)?;
+    }
+    let after_origins = origins(&candidate)?;
+    fs::write(&after, &candidate)?;
+    if typed(&after, &after_origins)? != expected {
+        return Err("candidate ROS typed map differs from intended values; file not saved".into());
+    }
+    Ok(candidate)
 }
 
 pub(super) fn run(
