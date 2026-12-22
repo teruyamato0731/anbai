@@ -2,7 +2,7 @@
 
 anbai (塩梅) is a ROS 2 parameter tool. It inspects the live ROS graph,
 reads node parameters, compares YAML to live parameters, and can preview a local YAML scalar edit without saving it.
-It does not set parameters, write YAML, or require a companion node on the target.
+It can explicitly apply validated typed YAML values to an existing node. It does not write YAML or require a companion node on the target.
 
 ## Build and run
 
@@ -99,3 +99,43 @@ not a command failure. Discovery, response and unsupported YAML errors
 still fail without partial comparison output. This is not an atomic
 snapshot; the live graph or values may change after reading. No settings
 are changed and the command never writes its input file.
+
+## Apply file values to one live node
+
+```sh
+# Show changes and ask for confirmation in a terminal (default: no).
+./target/debug/anbai apply robot.yaml /robot/controller
+# Inspect only; never send a write request.
+./target/debug/anbai apply robot.yaml /robot/controller --dry-run
+# Apply without asking, including from scripts.
+./target/debug/anbai apply robot.yaml /robot/controller --yes
+```
+
+The same single-file, exact-selector YAML subset is used. All file parameters
+must already exist on the live node with the same ROS type; a missing name,
+NOT_SET or a type mismatch refuses the entire plan. Live-only parameters are
+not included. Matching file values are omitted from the request.
+`--dry-run` (`-n`) shows the proposed old/new values without writing.
+By default a nonempty plan is shown and confirmation is requested only
+when both stdin and stdout are terminals. Only an explicit `y` or `yes`
+proceeds; an empty answer, EOF, other input or a noninteractive session
+cancels with a nonzero status. Use `--yes` (`-y`) for unattended execution.
+The two flags are mutually exclusive. An empty plan sends no request and
+needs no confirmation.
+
+After confirmation or with `--yes`, the CLI sends **one** SetParametersAtomically request to the
+specified node, with typed values directly from the native ROS parser (not
+`ros2 param load`). A successful service response is followed by GetParameters
+for all file parameters; the command reports success only if they match.
+A response rejection is reported, not retried. After a send attempt without
+a confirmed response, the outcome is unknown: check with `compare` before
+deciding whether to retry. No automatic rollback or retry is attempted,
+including when an accepted update fails readback verification.
+
+The CLI rechecks all file-parameter values immediately before sending and
+refuses if they changed since the initial plan. The graph can show duplicate
+nodes but cannot establish permanent uniqueness.
+The read, write and readback are separate service operations; ROS offers no
+compare-and-set guarantee here. Another writer or node restart can intervene.
+Use only on the intended node, when changing its parameters is safe. Files
+are never modified and there is no automatic sync.

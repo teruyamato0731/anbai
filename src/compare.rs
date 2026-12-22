@@ -41,7 +41,7 @@ fn into_ros(value: Value) -> Result<ParameterValue> {
 
 // Compare only the active field of a ROS message. Compare doubles by bits:
 // signed zero stays distinct; no tolerance can hide an actual file/runtime difference.
-fn same(a: &ParameterValue, b: &ParameterValue) -> bool {
+pub(super) fn same(a: &ParameterValue, b: &ParameterValue) -> bool {
     a.type_ == b.type_ && match a.type_ {
         0 => true,
         1 => a.bool_value == b.bool_value,
