@@ -4,6 +4,7 @@ mod compare;
 mod preview;
 mod files;
 mod save;
+mod tui;
 
 use rclrs::*;
 use ros_env::rcl_interfaces::{
@@ -22,7 +23,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE /fully/qualified/node | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -40,6 +41,7 @@ enum Command<'a> {
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
+    Tui(&'a str, &'a str),
     Apply(&'a str, &'a str, WriteMode),
     Save(&'a str, &'a str, WriteMode),
     Preview(&'a str, &'a str, &'a str, &'a str),
@@ -59,6 +61,7 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
             if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::DryRun)),
         ["save", path, fqn, "--yes" | "-y"] | ["save", "--yes" | "-y", path, fqn]
             if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::Yes)),
+        ["tui", path, fqn] if valid_fqn(fqn) => Ok(Command::Tui(path, fqn)),
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
         ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) =>
             Ok(Command::Compare(path, fqn, true)),
@@ -123,6 +126,76 @@ fn render(value: &ParameterValue) -> Result<(&'static str, String)> {
     Ok(formatted)
 }
 
+fn local_ros() -> Result<(Context, Executor, Node, String)> {
+    let context = Context::default_from_env()?;
+    let executor = context.create_basic_executor();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let local_name = format!("anbai_cli_{}_{now}", std::process::id());
+    let node = executor.create_node(local_name.as_str())?;
+
+    Ok((context, executor, node, local_name))
+}
+
+fn discover_names(
+    executor: &mut Executor,
+    node: &Node,
+    local_name: &str,
+    discovery_window: Duration,
+) -> Result<Vec<String>> {
+    // DDS discovery is asynchronous. A bounded snapshot, not an inventory.
+    let end = Instant::now() + discovery_window;
+    while Instant::now() < end {
+        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+    }
+    let mut names: Vec<_> = node.get_node_names()?.into_iter()
+        .filter(|entry| entry.name != local_name)
+        .map(|entry| fqn(&entry.namespace, &entry.name))
+        .collect();
+    names.sort_unstable();
+
+    Ok(names)
+}
+
+fn read_live(
+    executor: &mut Executor,
+    node: &Node,
+    target: &str,
+    names: &[String],
+) -> Result<(Vec<String>, Vec<ParameterValue>)> {
+    if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
+        return Err(format!("multiple visible nodes match {target}").into());
+    }
+
+    let listed = read_service!(executor, node, target, "list_parameters",
+        ListParameters, ListParameters_Response,
+        ListParameters_Request { prefixes: vec![], depth: 0 });
+    let mut parameters = listed.result.names;
+    parameters.sort_unstable();
+    parameters.dedup();
+    let values = if parameters.is_empty() {
+        Vec::new()
+    } else {
+        let reply = read_service!(executor, node, target, "get_parameters",
+            GetParameters, GetParameters_Response,
+            GetParameters_Request { names: parameters.clone() });
+        if parameters.len() != reply.values.len() {
+            return Err(format!("parameter response length mismatch from {target}").into());
+        }
+        reply.values
+    };
+    Ok((parameters, values))
+}
+
+// Shared YAML and live typed observations; no set service or file write.
+fn comparison_snapshot(path: &std::path::Path, target: &str) -> Result<Vec<compare::ComparisonRow>> {
+    let file = compare::read_file(path, target)?;
+    let (_context, mut executor, node, local_name) = local_ros()?;
+    let names = discover_names(&mut executor, &node, &local_name, Duration::from_millis(300))?;
+    let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
+    let live = parameters.into_iter().zip(values).collect();
+    compare::comparison_rows(&file, &live)
+}
+
 fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<()> {
     if command == Command::Help {
         writeln!(out, "{USAGE}")?;
@@ -146,27 +219,15 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
             Some(compare::read_file(std::path::Path::new(path), target)?),
         _ => None,
     };
-    let context = Context::default_from_env()?;
-    let mut executor = context.create_basic_executor();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let local_name = format!("anbai_cli_{}_{now}", std::process::id());
-    let node = executor.create_node(local_name.as_str())?;
+    let (_context, mut executor, node, local_name) = local_ros()?;
 
     // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
         Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) | Command::Save(..) => Duration::from_millis(300),
-        Command::Help | Command::Preview(..) => unreachable!(),
+        Command::Help | Command::Preview(..) | Command::Tui(..) => unreachable!(),
     };
-    let end = Instant::now() + discovery_window;
-    while Instant::now() < end {
-        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
-    }
-    let mut names: Vec<_> = node.get_node_names()?.into_iter()
-        .filter(|entry| entry.name != local_name)
-        .map(|entry| fqn(&entry.namespace, &entry.name))
-        .collect();
-    names.sort_unstable();
+    let names = discover_names(&mut executor, &node, &local_name, discovery_window)?;
 
     if command == Command::Nodes {
         for name in names {
@@ -178,27 +239,7 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         Command::Fetch(target) | Command::Compare(_, target, _) | Command::Apply(_, target, _) | Command::Save(_, target, _) => target,
         _ => unreachable!(),
     };
-    if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
-        return Err(format!("multiple visible nodes match {target}").into());
-    }
-
-    let listed = read_service!(executor, node, target, "list_parameters",
-        ListParameters, ListParameters_Response,
-        ListParameters_Request { prefixes: vec![], depth: 0 });
-    let mut parameters = listed.result.names;
-    parameters.sort_unstable();
-    parameters.dedup();
-    let values = if parameters.is_empty() {
-        Vec::new()
-    } else {
-        let reply = read_service!(executor, node, target, "get_parameters",
-            GetParameters, GetParameters_Response,
-            GetParameters_Request { names: parameters.clone() });
-        if parameters.len() != reply.values.len() {
-            return Err(format!("parameter response length mismatch from {target}").into());
-        }
-        reply.values
-    };
+    let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
     if let Some(file) = file {
         let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
         if let Command::Save(path, _, mode) = command {
@@ -360,7 +401,12 @@ fn main() -> ExitCode {
         }
     };
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    match run(command, io::stdout().lock(), interactive) {
+    let result = if let Command::Tui(path, target) = command {
+        tui::run(std::path::Path::new(path), target)
+    } else {
+        run(command, io::stdout().lock(), interactive)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("anbai: {error}");
@@ -379,6 +425,9 @@ mod tests {
         for invalid in ["robot/controller", "/", "/robot/", "/robot//controller", "/a-b", "/a/9", "/a/../b", "/a/~"] {
             assert!(parse(&["fetch", invalid]).is_err(), "{invalid}");
         }
+        assert_eq!(parse(&["tui", "robot.yaml", "/robot/controller"]), Ok(Command::Tui("robot.yaml", "/robot/controller")));
+        assert!(parse(&["tui", "robot.yaml", "relative"]).is_err());
+        assert!(parse(&["tui", "robot.yaml", "/robot/controller", "-y"]).is_err());
         assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller"]), Ok(Command::Compare("robot.yaml", "/robot/controller", false)));
         assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller", "--differences-only"]), Ok(Command::Compare("robot.yaml", "/robot/controller", true)));
         assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
