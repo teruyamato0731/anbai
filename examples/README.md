@@ -33,7 +33,8 @@ cp examples/robot.yaml "$work/robot.yaml"
    refresh. The parameters should now agree. The file has not changed.
 3. Quit with `q` (or use a third terminal with the same environment). Change
    the **demo** live node using the standard ROS 2 CLI:
-   `ros2 param set /anbai_demo/controller gain 2.5`.
+   `ros2 param set --no-daemon --spin-time 2.0 --timeout 5 /anbai_demo/controller gain 2.5`.
+   Using direct discovery avoids a stale ROS daemon graph.
 4. Open the TUI again (or press `r` when still open); press `s` for Save,
    inspect the reversed direction and new value, then `y` to confirm.
    Refresh and inspect the file; only the gain token changed, and the

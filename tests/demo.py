@@ -30,7 +30,7 @@ if __name__ == "__main__":
             assert "applied 3 parameter(s)" in command("/anbai", "apply", path, TARGET, "-y")
             assert path.read_bytes() == original
             assert not command("/anbai", "compare", path, TARGET, "--differences-only").count("\tdifferent\t")
-            command("ros2", "param", "set", TARGET, "gain", "2.5")
+            assert "successful" in command("ros2", "param", "set", "--no-daemon", "--spin-time", "2.0", "--timeout", "5", TARGET, "gain", "2.5")
             assert "saved 1 parameter(s)" in command("/anbai", "save", path, TARGET, "-y")
             assert path.read_bytes() == original.replace(b"gain: 1.0 #", b"gain: 2.5 #")
             assert '"gain"\tdouble\t2.5' in command("/anbai", "fetch", TARGET)
