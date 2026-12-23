@@ -217,3 +217,5 @@ If quitting during a read, terminal restoration precedes waiting for the
 bounded current read to finish. The supported ROS distributions/platform remain
 Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
 input.
+
+To try both directions without hardware, see the [disposable demo](examples/README.md).

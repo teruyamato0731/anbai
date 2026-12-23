@@ -249,6 +249,8 @@ impl App {
         }
         let controls = if self.busy == Some(Job::Execute) {
             "Write in progress; wait for result"
+        } else if self.busy.is_some() {
+            "Reading; wait for the snapshot | q/Ctrl-C: quit"
         } else if self.must_refresh || self.error.is_some() || !self.has_snapshot {
             "r: refresh before writing | q/Ctrl-C: quit"
         } else {

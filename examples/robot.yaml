@@ -1,0 +1,6 @@
+# Disposable example; not a configuration for real hardware.
+/anbai_demo/controller:
+  ros__parameters:
+    gain: 1.0 # example gain
+    enabled: true
+    label: "file"

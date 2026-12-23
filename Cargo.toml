@@ -3,7 +3,7 @@ name = "anbai"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Read-only inspection of ROS 2 node parameters"
+description = "Explicit comparison and synchronization of ROS 2 node parameters"
 
 [dependencies]
 rclrs = "=0.8.0"
