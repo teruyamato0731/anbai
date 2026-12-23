@@ -80,25 +80,32 @@ impl Status {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) struct Field {
+    pub(super) kind: &'static str,
+    pub(super) value: String,
+}
+
+fn format_field(field: Option<&Field>) -> String {
+    field.map_or_else(|| "-".into(), |field| format!("{}:{}", field.kind, field.value))
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct ComparisonRow {
     pub(super) name: String,
     pub(super) status: Status,
-    pub(super) file: String,
-    pub(super) live: String,
+    pub(super) file: Option<Field>,
+    pub(super) live: Option<Field>,
 }
 
 // Keep the comparison typed and shared between CLI and TUI. No parsing of
 // CLI output, and validate every parameter before either consumer sees rows.
 pub(super) fn comparison_rows(file: &Parameters, live: &Parameters) -> Result<Vec<ComparisonRow>> {
     let names: BTreeSet<_> = file.keys().chain(live.keys()).collect();
-    let field = |value: Option<&ParameterValue>| -> Result<String> {
-        Ok(match value {
-            Some(value) => {
-                let (kind, rendered) = render(value)?;
-                format!("{kind}:{rendered}")
-            }
-            None => "-".into(),
-        })
+    let field = |value: Option<&ParameterValue>| -> Result<Option<Field>> {
+        value.map(|value| {
+            let (kind, value) = render(value)?;
+            Ok(Field { kind, value })
+        }).transpose()
     };
     names.into_iter().map(|name| {
         let a = file.get(name);
@@ -123,7 +130,7 @@ pub(super) fn comparison_rows(file: &Parameters, live: &Parameters) -> Result<Ve
 pub(super) fn write_comparison(file: &Parameters, live: &Parameters, differences_only: bool, mut out: impl Write) -> Result<()> {
     for row in comparison_rows(file, live)? {
         if !differences_only || row.status != Status::Same {
-            writeln!(out, "{:?}\t{}\t{}\t{}", row.name, row.status.label(), row.file, row.live)?;
+            writeln!(out, "{:?}\t{}\t{}\t{}", row.name, row.status.label(), format_field(row.file.as_ref()), format_field(row.live.as_ref()))?;
         }
     }
     Ok(())

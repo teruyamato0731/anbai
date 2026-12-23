@@ -1,5 +1,8 @@
 # Try the interactive workflow
 
+For a ready-to-run container without a host ROS 2 installation, see the
+[Docker demo](docker/README.md).
+
 This example is a parameter-only node. It does not control hardware. Use a
 new temporary directory and an unused ROS domain, not your robot's domain.
 Run in two local terminals, in the repository root. The build instructions
@@ -29,15 +32,14 @@ cp examples/robot.yaml "$work/robot.yaml"
 
 1. The three values differ. Press `d` to filter differences, `a` for Apply,
    and inspect the direction and all before/after values. Try `n` to cancel.
-2. Press `a` again, `y` to confirm, wait for verification, then `r` to
-   refresh. The parameters should now agree. The file has not changed.
+2. Press `a` again, `y` to confirm, wait for verification and automatic refresh. The parameters should now agree. The file has not changed.
 3. Quit with `q` (or use a third terminal with the same environment). Change
    the **demo** live node using the standard ROS 2 CLI:
    `ros2 param set --no-daemon --spin-time 2.0 --timeout 5 /anbai_demo/controller gain 2.5`.
    Using direct discovery avoids a stale ROS daemon graph.
 4. Open the TUI again (or press `r` when still open); press `s` for Save,
    inspect the reversed direction and new value, then `y` to confirm.
-   Refresh and inspect the file; only the gain token changed, and the
+   Wait for automatic refresh and inspect the file; only the gain token changed, and the
    comment should remain intact.
 5. Quit, stop the demo node with Ctrl-C, and remove the temporary directory
    when finished, if desired.

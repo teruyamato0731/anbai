@@ -149,7 +149,9 @@ class Terminal:
 
     def refresh(self):
         self.press(b"r")
-        self.wait(b"\x1b[2J", b"Snapshot", b"ready")
+        self.wait(b"Refreshing")
+        self.wait(b"Snapshot", b"ready")
+        assert b"\x1b[2J" not in self.transcript, "refresh cleared the whole screen"
 
     def prepare(self, direction):
         self.press(b"a" if direction == "apply" else b"s")
@@ -240,7 +242,8 @@ def test(directory):
         assert '"gain"\tdouble\t2.0' in applied and '"label"\tstring\t"new"' in applied
         assert '"untouched"\tinteger\t42' in applied
         assert path.read_bytes() == source
-        term.refresh()
+        term.wait(b"Snapshot ready")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"a")
         term.wait(b"No changes", b"no write")
 
@@ -267,7 +270,8 @@ def test(directory):
         golden = external.read_bytes()
         assert path.read_bytes() == golden
         assert cli("fetch", TARGET) == live
-        term.refresh()
+        term.wait(b"Snapshot ready")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"s")
         term.wait(b"No changes", b"no write")
         assert path.read_bytes() == golden

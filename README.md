@@ -208,8 +208,8 @@ or synchronization and no per-parameter edit control.
   the TUI preview; Save uses its existing strict source checks and atomic
   same-directory replacement. A changed live value refuses either direction.
 - One worker runs at a time. A confirmed write cannot be cancelled by quitting;
-  wait for its reported result. After success or error, press `r` to refresh
-  before preparing a new plan. An unknown outcome is not a cancellation and
+  wait for its reported result. After a successful write, the comparison is refreshed once automatically.
+  After an error or an unknown outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
   no automatic retry or rollback is attempted. Race windows and the lack of
   compare-and-set still apply. Use disposable fixtures first.
 
@@ -218,4 +218,4 @@ bounded current read to finish. The supported ROS distributions/platform remain
 Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
 input.
 
-To try both directions without hardware, see the [disposable demo](examples/README.md).
+To try both directions without hardware, see the [disposable Docker demo](examples/docker/README.md) (no host ROS 2 or Rust required), or the [native demo](examples/README.md).
