@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-owner=${1:?GitHub repository owner required}
-scope="repository:${owner,,}/anbai-demo-preview:pull"
+image=${1:?Fully qualified GHCR image name required}
+# Verify precisely the repository that the workflow will publish.
+if [[ ! "$image" =~ ^ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$ ]]; then
+    echo "Expected an untagged lowercase GHCR image name" >&2
+    exit 1
+fi
+scope="repository:${image#ghcr.io/}:pull"
 response=$(mktemp)
 trap 'rm -f -- "$response"' EXIT
 # The registry's anonymous pull authorization endpoint, rather than the

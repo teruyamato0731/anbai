@@ -19,7 +19,7 @@ on:
 permissions:
   contents: read
 env:
-  DEMO_IMAGE: ghcr.io/${{ github.repository_owner }}/anbai-demo-preview
+  DEMO_IMAGE: ghcr.io/${{ github.repository_owner }}/anbai-demo
 jobs:
   validate:
     if: github.event_name == 'pull_request'
@@ -30,9 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check anonymous registry access
-        env:
-          OWNER: ${{ github.repository_owner }}
-        run: bash examples/docker/check-private-package.sh "$OWNER"
+        run: bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
       - name: Build and verify the disposable demo image
         uses: ./.github/actions/build-demo
         with:
@@ -58,9 +56,7 @@ jobs:
         with:
           image: ${{ env.DEMO_IMAGE }}
       - name: Check private preview registry access
-        env:
-          OWNER: ${{ github.repository_owner }}
-        run: bash examples/docker/check-private-package.sh "$OWNER"
+        run: bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
       - name: Sign in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -70,7 +66,6 @@ jobs:
       - name: Publish the exact tested image
         env:
           TAGS: ${{ steps.demo.outputs.tags }}
-          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           # Do not rebuild after testing. Each tag was verified to have the same
@@ -78,4 +73,4 @@ jobs:
           while IFS= read -r tag; do
             docker push "$tag"
           done <<< "$TAGS"
-          bash examples/docker/check-private-package.sh "$OWNER"
+          bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
