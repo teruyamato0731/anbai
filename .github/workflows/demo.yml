@@ -26,6 +26,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check anonymous registry access
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: bash examples/docker/check-private-package.sh "$OWNER"
       - name: Build and verify the disposable demo image
         run: bash examples/docker/check.sh
   publish:
@@ -52,18 +56,13 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/${OWNER,,}/anbai-demo-preview"
-          # A newly created GHCR package defaults to private. Never publish to
-          # an existing public package of this name; public access is a separate decision.
-          status=$(curl -sS -o /tmp/anbai-package.json -w '%{http_code}' \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/users/$OWNER/packages/container/anbai-demo-preview")
-          if [[ "$status" != 404 ]]; then
-            echo "Expected no anonymously visible package, got HTTP $status; refusing publish" >&2
-            exit 1
-          fi
+          # Newly created GHCR packages default to private. Refuse a package
+          # which permits anonymous pulls, and fail closed on unknown responses.
+          bash examples/docker/check-private-package.sh "$OWNER"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
           docker tag anbai-demo "$image:lyrical-$GITHUB_SHA"
           docker push "$image:lyrical-$GITHUB_SHA"
           docker tag anbai-demo "$image:lyrical-preview"
           docker push "$image:lyrical-preview"
           docker logout ghcr.io
+          bash examples/docker/check-private-package.sh "$OWNER"
