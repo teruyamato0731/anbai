@@ -1,0 +1,89 @@
+"""Exercise the actual image's demo command through a PTY, both directions."""
+import errno
+import fcntl
+import os
+import pty
+import select
+import struct
+import subprocess
+import termios
+import time
+
+from tui_write import Screen
+
+
+def demo(direction):
+    master, slave = pty.openpty()
+    screen = Screen(110, 26)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 26, 110, 0, 0))
+    initial = termios.tcgetattr(slave)
+    child = subprocess.Popen(
+        ["/usr/local/bin/anbai-demo"], stdin=slave, stdout=slave, stderr=slave,
+        env={**os.environ, "TERM": "xterm-256color"},
+    )
+    transcript = bytearray()
+    answered = 0
+
+    def pump():
+        nonlocal answered
+        if not select.select([master], [], [], 0.1)[0]:
+            return
+        try:
+            data = os.read(master, 8192)
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                return
+            raise
+        transcript.extend(data)
+        screen.feed(data)
+        queries = transcript.count(b"\x1b[6n")
+        while answered < queries:
+            os.write(master, b"\x1b[1;1R")
+            answered += 1
+
+    def wait(*tokens, raw=False):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            pump()
+            visible = transcript if raw else " ".join(screen.text().split()).encode()
+            if all(token in visible for token in tokens):
+                return
+            if child.poll() is not None and not select.select([master], [], [], 0)[0]:
+                break
+        raise AssertionError(f"{direction}: missing {tokens!r}: {screen.text()}\n{transcript[-3000:]!r}")
+
+    try:
+        wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"gain", b"label")
+        os.write(master, b"a" if direction == "apply" else b"s")
+        wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)")
+        os.write(master, b"y")
+        wait(b"applied 3 parameter(s)" if direction == "apply" else b"saved 3 parameter(s)")
+        os.write(master, b"q")
+        wait(b"=== Final demo YAML (disposable) ===", raw=True)
+        assert child.wait(timeout=5) == 0
+        # Read the rest of the terminal output after exit.
+        pump()
+        assert termios.tcgetattr(slave) == initial
+        final = bytes(transcript).split(b"=== Final demo YAML (disposable) ===", 1)[1]
+        assert b"# example gain" in final
+        if direction == "apply":
+            assert b'gain: 1.0' in final and b'enabled: true' in final and b'label: "file"' in final
+        else:
+            assert b'gain: 1.25' in final and b'enabled: false' in final and b'label: "node"' in final
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        os.close(master)
+        os.close(slave)
+
+
+if __name__ == "__main__":
+    assert os.getuid() != 0, "demo runs as root"
+    demo("apply")
+    demo("save")
+    print("ANBAI_DEMO_IMAGE_PASS")
