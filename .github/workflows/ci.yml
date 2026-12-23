@@ -77,3 +77,12 @@ jobs:
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 160 python3 /tests/save.py
+
+      - name: Inspect read-only TUI in a real PTY with an isolated ROS fixture
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network none -e ROS_DOMAIN_ID=85 \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+            "$ROS_IMAGE" timeout --kill-after=5 100 python3 /tests/tui.py

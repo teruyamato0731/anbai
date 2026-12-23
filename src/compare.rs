@@ -58,37 +58,74 @@ pub(super) fn same(a: &ParameterValue, b: &ParameterValue) -> bool {
     }
 }
 
-pub(super) fn write_comparison(file: &Parameters, live: &Parameters, differences_only: bool, mut out: impl Write) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Same,
+    Different,
+    TypeMismatch,
+    FileOnly,
+    LiveOnly,
+}
+
+impl Status {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Same => "same",
+            Self::Different => "different",
+            Self::TypeMismatch => "type_mismatch",
+            Self::FileOnly => "file_only",
+            Self::LiveOnly => "live_only",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ComparisonRow {
+    pub(super) name: String,
+    pub(super) status: Status,
+    pub(super) file: String,
+    pub(super) live: String,
+}
+
+// Keep the comparison typed and shared between CLI and TUI. No parsing of
+// CLI output, and validate every parameter before either consumer sees rows.
+pub(super) fn comparison_rows(file: &Parameters, live: &Parameters) -> Result<Vec<ComparisonRow>> {
     let names: BTreeSet<_> = file.keys().chain(live.keys()).collect();
-    // Complete all validation and formatting before emitting anything.
-    let mut rows = Vec::new();
-    for name in names {
+    let field = |value: Option<&ParameterValue>| -> Result<String> {
+        Ok(match value {
+            Some(value) => {
+                let (kind, rendered) = render(value)?;
+                format!("{kind}:{rendered}")
+            }
+            None => "-".into(),
+        })
+    };
+    names.into_iter().map(|name| {
         let a = file.get(name);
         let b = live.get(name);
         let status = match (a, b) {
-            (Some(a), Some(b)) if a.type_ != b.type_ => "type_mismatch",
-            (Some(a), Some(b)) if same(a, b) => "same",
-            (Some(_), Some(_)) => "different",
-            (Some(_), None) => "file_only",
-            (None, Some(_)) => "live_only",
+            (Some(a), Some(b)) if a.type_ != b.type_ => Status::TypeMismatch,
+            (Some(a), Some(b)) if same(a, b) => Status::Same,
+            (Some(_), Some(_)) => Status::Different,
+            (Some(_), None) => Status::FileOnly,
+            (None, Some(_)) => Status::LiveOnly,
             (None, None) => unreachable!(),
         };
-        let field = |value: Option<&ParameterValue>| -> Result<String> {
-            Ok(match value {
-                Some(value) => {
-                    let (kind, rendered) = render(value)?;
-                    format!("{kind}:{rendered}")
-                }
-                None => "-".into(),
-            })
-        };
-        let file_field = field(a)?;
-        let live_field = field(b)?;
-        if !differences_only || status != "same" {
-            rows.push(format!("{name:?}\t{status}\t{file_field}\t{live_field}"));
+        Ok(ComparisonRow {
+            name: (*name).clone(),
+            status,
+            file: field(a)?,
+            live: field(b)?,
+        })
+    }).collect()
+}
+
+pub(super) fn write_comparison(file: &Parameters, live: &Parameters, differences_only: bool, mut out: impl Write) -> Result<()> {
+    for row in comparison_rows(file, live)? {
+        if !differences_only || row.status != Status::Same {
+            writeln!(out, "{:?}\t{}\t{}\t{}", row.name, row.status.label(), row.file, row.live)?;
         }
     }
-    for row in rows { writeln!(out, "{row}")?; }
     Ok(())
 }
 

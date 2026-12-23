@@ -181,3 +181,22 @@ node change after the last check can still race. Do not simultaneously edit
 or replace the file while saving. An existing open descriptor can continue
 to refer to the previous inode. No autosync, watcher, crash-recovery,
 multi-file or nonlocal filesystem guarantee is provided.
+
+## Interactive read-only comparison
+
+```sh
+./target/debug/anbai tui robot.yaml /robot/controller
+```
+
+The TUI uses the same exact-selector, typed snapshots and comparison semantics
+as `compare`. It requires an interactive terminal. The first read starts
+automatically; press `r` to read a fresh snapshot, `d` to show only differences,
+arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
+are shown together with the comparison status. A refresh runs off the terminal
+thread, and retains the previous snapshot while reading or on failure, explicitly
+marked stale. The read is not an atomic snapshot. There is no automatic refresh
+or synchronization, no edit control, no ROS set service, and no file write.
+If quitting during a read, terminal restoration precedes waiting for the
+bounded current read to finish. The supported ROS distributions/platform remain
+Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
+input.
