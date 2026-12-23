@@ -11,6 +11,7 @@ import sys
 import tempfile
 import termios
 import time
+from tui_write import Screen
 
 TARGET = "/test/controller"
 
@@ -28,17 +29,24 @@ def tui(path, quit_key, refresh=False):
         env={**os.environ, "TERM": "xterm-256color"},
     )
     transcript = bytearray()
+    screen = Screen(110, 24)
     answered_dsr = 0
+
+    def contains(tokens):
+        visible = " ".join(screen.text().split()).encode()
+        return bool(transcript) and all(token in (transcript if token.startswith(b"\x1b") else visible) for token in tokens)
 
     def wait_for(*tokens):
         nonlocal answered_dsr
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            if all(token in transcript for token in tokens):
+            if contains(tokens):
                 return
             if select.select([master], [], [], 0.1)[0]:
                 try:
-                    transcript.extend(os.read(master, 8192))
+                    data = os.read(master, 8192)
+                    transcript.extend(data)
+                    screen.feed(data)
                     # Ratatui clear queries cursor position (DSR). A bare PTY
                     # has no emulator; answer the query so redraw can proceed.
                     queries = transcript.count(b"\x1b[6n")
@@ -49,7 +57,7 @@ def tui(path, quit_key, refresh=False):
                     if exc.errno == errno.EIO:
                         break
                     raise
-            if all(token in transcript for token in tokens):
+            if contains(tokens):
                 return
             if process.poll() is not None and not select.select([master], [], [], 0)[0]:
                 break
@@ -63,22 +71,26 @@ def tui(path, quit_key, refresh=False):
 
     try:
         wait_for(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"File", b"YAML", b"Live", b"ROS",
-                 b"double:1.0", b"double:1.25", b"type_mismatch", b"file_only", b"live_only")
+                 b"1.0", b"1.25", b"type_mismatch", b"file_only", b"live_only")
         if refresh:
             original = path.read_bytes()
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
             path.write_bytes(modified)
             press(b"r")
-            wait_for(b"Snapshot", b"ready", b"double:3.5", b"double:1.25")
+            wait_for(b"Refreshing")
+            wait_for(b"Snapshot", b"ready", b"3.5", b"1.25")
+            assert b"\x1b[2J" not in transcript, "full-screen clear on refresh"
             assert path.read_bytes() == modified
             invalid = b"/**:\n  ros__parameters:\n    gain: 3.5\n"
             path.write_bytes(invalid)
             press(b"r")
-            wait_for(b"Error", b"stale", b"snapshot", b"double:3.5", b"double:1.25")
+            wait_for(b"Refreshing")
+            wait_for(b"Error", b"stale", b"snapshot", b"3.5", b"1.25")
             assert path.read_bytes() == invalid
             path.write_bytes(original)
             press(b"r")
-            wait_for(b"Snapshot", b"ready", b"double:1.0", b"double:1.25")
+            wait_for(b"Refreshing")
+            wait_for(b"Snapshot", b"ready", b"1.0", b"1.25")
             assert path.read_bytes() == original
         press(quit_key)
         wait_for(b"\x1b[?1049l")

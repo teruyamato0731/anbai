@@ -1,11 +1,12 @@
 //! Interactive typed comparison with explicit, one-shot apply/save confirmation.
 
-use crate::{Result, compare::{ComparisonRow, Status}, comparison_snapshot, write::{Direction, Plan}};
+use crate::{Result, compare::{ComparisonRow, Field, Status}, comparison_snapshot, write::{Direction, Plan}};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
     widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
@@ -28,11 +29,66 @@ enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Job { Refresh, Prepare(Direction), Execute }
+enum Job { Refresh, RefreshAfterWrite, Prepare(Direction), Execute }
 
 struct Preview {
     plan: Plan,
     scroll: u16,
+}
+
+fn status_style(status: Status) -> Style {
+    Style::default().fg(match status {
+        Status::Same => Color::Green,
+        Status::Different => Color::Yellow,
+        Status::TypeMismatch => Color::Red,
+        Status::FileOnly | Status::LiveOnly => Color::Cyan,
+    })
+}
+
+fn direction_style(direction: Direction) -> Style {
+    Style::default().fg(match direction {
+        Direction::Apply => Color::Cyan,
+        Direction::Save => Color::Magenta,
+    }).add_modifier(Modifier::BOLD)
+}
+
+fn value(field: Option<&Field>) -> &str {
+    field.map_or("-", |field| field.value.as_str())
+}
+
+fn kind(field: Option<&Field>) -> &str {
+    field.map_or("-", |field| field.kind)
+}
+
+fn types(entry: &ComparisonRow) -> String {
+    let file = kind(entry.file.as_ref());
+    let live = kind(entry.live.as_ref());
+    if file == live || entry.live.is_none() { file.into() }
+    else if entry.file.is_none() { live.into() }
+    else { format!("{file} / {live}") }
+}
+
+fn selected_details(entry: &ComparisonRow) -> Text<'static> {
+    Text::from(vec![
+        Line::from(vec![Span::raw(format!("{}: ", entry.name.escape_debug())), Span::styled(entry.status.label(), status_style(entry.status))]),
+        Line::from(vec![Span::styled("File: ", Style::default().fg(Color::Cyan)), Span::raw(format!("{:<13}  {}", kind(entry.file.as_ref()), value(entry.file.as_ref())))]),
+        Line::from(vec![Span::styled("Live: ", Style::default().fg(Color::Magenta)), Span::raw(format!("{:<13}  {}", kind(entry.live.as_ref()), value(entry.live.as_ref())))]),
+    ])
+}
+
+fn preview_text(description: &str) -> Text<'_> {
+    Text::from(description.lines().map(|line| {
+        let style = if line.starts_with("  Before:") {
+            Style::default().fg(Color::Yellow)
+        } else if line.starts_with("  After:") {
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+        } else if line.starts_with('"') {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        Line::styled(line, style)
+    }).collect::<Vec<_>>())
 }
 
 struct App {
@@ -125,7 +181,7 @@ impl App {
         self.busy = None;
         self.must_refresh = true;
         match result {
-            Ok(message) => self.notice = Some(format!("{message}; r: refresh")),
+            Ok(message) => self.notice = Some(message),
             Err(error) => self.error = Some(format!("{error}; r: refresh")),
         }
     }
@@ -133,6 +189,7 @@ impl App {
     fn state_label(&self) -> String {
         match self.busy {
             Some(Job::Refresh) => return if self.has_snapshot { "Refreshing (previous snapshot shown)" } else { "Refreshing..." }.into(),
+            Some(Job::RefreshAfterWrite) => return format!("Refreshing after write (previous snapshot shown)\n{}", self.notice.as_deref().unwrap_or("write complete")),
             Some(Job::Prepare(direction)) => return format!("Preparing {} (read-only)", direction.label()),
             Some(Job::Execute) => return "Write in progress; wait for result (cannot cancel)".into(),
             None => {}
@@ -140,10 +197,10 @@ impl App {
         if let Some(error) = &self.error {
             let state = if self.has_snapshot { "Error (stale snapshot)" } else { "Error (no snapshot)" };
             // Never pass control characters originating from a remote error to a terminal.
-            return format!("{state}: {}", error.escape_debug());
+            return format!("{state}: {}{}", error.escape_debug(), self.notice.as_ref().map_or(String::new(), |notice| format!("\n{}", notice.escape_debug())));
         }
         if let Some(notice) = &self.notice {
-            return notice.escape_debug().to_string();
+            return format!("{}\nSnapshot ready (r: refresh)", notice.escape_debug());
         }
         if self.has_snapshot { "Snapshot ready (r: refresh)".into() } else { "No snapshot".into() }
     }
@@ -206,43 +263,48 @@ impl App {
             let [title, body, footer] = Layout::vertical([
                 Constraint::Length(2), Constraint::Min(3), Constraint::Length(2),
             ]).areas(area);
-            frame.render_widget(Paragraph::new(format!("CONFIRM: {}\n{} parameter(s); entire plan", preview.plan.direction().label(), preview.plan.count())), title);
-            frame.render_widget(Paragraph::new(preview.plan.description())
+            frame.render_widget(Paragraph::new(format!("CONFIRM: {}\n{} parameter(s); entire plan", preview.plan.direction().label(), preview.plan.count())).style(direction_style(preview.plan.direction())), title);
+            frame.render_widget(Paragraph::new(preview_text(preview.plan.description()))
                 .block(Block::bordered().title("Before / After"))
                 .wrap(Wrap { trim: false })
                 .scroll((preview.scroll, 0)), body);
-            frame.render_widget(Paragraph::new("y: confirm write | n/Esc: cancel\nj/k or arrows: scroll plan"), footer);
+            frame.render_widget(Paragraph::new(Text::from(vec![Line::from(vec![Span::styled("y: confirm write", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)), Span::raw(" | n/Esc: cancel")]), Line::raw("j/k or arrows: scroll plan")])), footer);
             return;
         }
         let [title, status, table_area, details, footer] = Layout::vertical([
             Constraint::Length(2), Constraint::Length(3), Constraint::Min(3),
             Constraint::Length(3), Constraint::Length(2),
         ]).areas(area);
-        frame.render_widget(Paragraph::new(format!("anbai | MANUAL SYNC\n{path:?}  <->  {target}")), title);
-        frame.render_widget(Paragraph::new(self.state_label()).wrap(Wrap { trim: false }), status);
+        frame.render_widget(Paragraph::new(Text::from(vec![Line::styled("anbai | MANUAL SYNC", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)), Line::raw(format!("{path:?}  <->  {target}"))])), title);
+        let state_color = if self.error.is_some() { Color::Red }
+            else if self.busy.is_some() { Color::Yellow }
+            else { Color::Green };
+        frame.render_widget(Paragraph::new(self.state_label()).style(Style::default().fg(state_color)).wrap(Wrap { trim: false }), status);
 
-        // Clone the compact UI strings into the table so selection may mutate
+        // Copy the compact UI strings into the table so selection may mutate
         // while Ratatui lays out the visible rows. These are not edit plans.
         let rows: Vec<_> = self.entries().iter().map(|entry| Row::new([
             Cell::from(entry.name.escape_debug().to_string()),
-            Cell::from(entry.status.label()),
-            Cell::from(entry.file.clone()),
-            Cell::from(entry.live.clone()),
+            Cell::from(entry.status.label()).style(status_style(entry.status)),
+            Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)),
+            Cell::from(value(entry.file.as_ref()).to_owned()),
+            Cell::from(value(entry.live.as_ref()).to_owned()),
         ])).collect();
         let table = Table::new(rows, [
-            Constraint::Percentage(24), Constraint::Percentage(20),
-            Constraint::Percentage(28), Constraint::Percentage(28),
-        ]).header(Row::new(["Parameter", "Status", "File YAML", "Live ROS"]))
-          .block(Block::bordered().title(if self.differences_only { "Differences only" } else { "All parameters" }))
-          .row_highlight_style(Style::default().fg(Color::Black).bg(Color::Yellow))
+            Constraint::Percentage(25), Constraint::Percentage(18),
+            Constraint::Percentage(19), Constraint::Percentage(19), Constraint::Percentage(19),
+        ]).header(Row::new(["Parameter", "Status", "Type", "File YAML", "Live ROS"])
+            .style(Style::default().add_modifier(Modifier::BOLD)))
+          .block(Block::bordered().title(Span::styled(
+              if self.differences_only { "Differences only" } else { "All parameters" },
+              Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))))
+          .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
           .highlight_symbol("> ");
         frame.render_stateful_widget(table, table_area, &mut self.selection);
 
         let entries = self.entries();
         if let Some(entry) = self.selection.selected().and_then(|index| entries.get(index)) {
-            frame.render_widget(Paragraph::new(format!("{}: {}\nFile: {}\nLive: {}",
-                entry.name.escape_debug(), entry.status.label(), entry.file, entry.live,
-            )).wrap(Wrap { trim: false }), details);
+            frame.render_widget(Paragraph::new(selected_details(entry)).wrap(Wrap { trim: false }), details);
         } else if self.has_snapshot && entries.is_empty() {
             let message = if self.differences_only { "No differences" } else { "No parameters" };
             frame.render_widget(Paragraph::new(message), details);
@@ -256,7 +318,14 @@ impl App {
         } else {
             "a: Apply File -> ROS | s: Save ROS -> File\nj/k: select | d: differences | r: refresh | q: quit"
         };
-        frame.render_widget(Paragraph::new(controls), footer);
+        if self.busy.is_none() && !self.must_refresh && self.error.is_none() && self.has_snapshot {
+            frame.render_widget(Paragraph::new(Text::from(vec![
+                Line::from(vec![Span::styled("a: Apply File -> ROS", direction_style(Direction::Apply)), Span::raw(" | "), Span::styled("s: Save ROS -> File", direction_style(Direction::Save))]),
+                Line::raw("j/k: select | d: differences | r: refresh | q: quit"),
+            ])), footer);
+        } else {
+            frame.render_widget(Paragraph::new(controls), footer);
+        }
     }
 }
 
@@ -271,7 +340,7 @@ enum Output {
 impl Output {
     fn failure(job: Job, error: String) -> Self {
         match job {
-            Job::Refresh => Self::Refreshed(Err(error)),
+            Job::Refresh | Job::RefreshAfterWrite => Self::Refreshed(Err(error)),
             Job::Prepare(_) => Self::Prepared(Err(error)),
             Job::Execute => Self::Executed(Err(error)),
         }
@@ -294,7 +363,7 @@ fn finish(app: &mut App, output: Output) {
 
 fn start_work(app: &mut App, pending: &mut Option<Worker>, job: Job, path: &Path, target: &str, plan: Option<Plan>) {
     if pending.is_some() { return; }
-    app.notice = None;
+    if job != Job::RefreshAfterWrite { app.notice = None; }
     app.error = None;
     if job == Job::Refresh { app.begin_refresh(); } else { app.busy = Some(job); }
     let path = path.to_owned();
@@ -302,7 +371,7 @@ fn start_work(app: &mut App, pending: &mut Option<Worker>, job: Job, path: &Path
     let (sender, receiver) = mpsc::channel();
     match thread::Builder::new().name("anbai-tui-worker".into()).spawn(move || {
         let output = match job {
-            Job::Refresh => Output::Refreshed(comparison_snapshot(&path, &target).map_err(|e| e.to_string())),
+            Job::Refresh | Job::RefreshAfterWrite => Output::Refreshed(comparison_snapshot(&path, &target).map_err(|e| e.to_string())),
             Job::Prepare(direction) => Output::Prepared(Plan::prepare(&path, &target, direction).map_err(|e| e.to_string())),
             Job::Execute => Output::Executed(plan.ok_or_else(|| "missing confirmed plan".to_owned())
                 .and_then(|plan| plan.execute().map_err(|e| e.to_string()))),
@@ -319,21 +388,22 @@ fn worker_failure(job: Job) -> Output {
     Output::failure(job, message.into())
 }
 
-fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> bool {
-    let Some(worker) = pending.as_ref() else { return false; };
+fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
+    let worker = pending.as_ref()?;
+    let job = worker.job;
     let output = match worker.receiver.try_recv() {
         Ok(output) => output,
-        Err(TryRecvError::Empty) => return false,
+        Err(TryRecvError::Empty) => return None,
         Err(TryRecvError::Disconnected) => worker_failure(worker.job),
     };
     if let Some(worker) = pending.take() {
         if worker.thread.join().is_err() {
             finish(app, worker_failure(worker.job));
-            return true;
+            return Some(job);
         }
     }
     finish(app, output);
-    true
+    Some(job)
 }
 
 pub(super) fn run(path: &Path, target: &str) -> Result<()> {
@@ -345,8 +415,9 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
     let result: io::Result<()> = ratatui::run(|terminal| {
         start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
         loop {
-            if poll_work(&mut app, &mut pending) {
-                terminal.clear()?;
+            if poll_work(&mut app, &mut pending) == Some(Job::Execute) && app.error.is_none() {
+                // Refresh the comparison once, without clearing the terminal or repeating the write.
+                start_work(&mut app, &mut pending, Job::RefreshAfterWrite, path, target, None);
             }
             terminal.draw(|frame| app.render(frame, target, path))?;
             if event::poll(Duration::from_millis(100))? {
@@ -394,7 +465,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     fn entry(name: &str, status: Status) -> ComparisonRow {
-        ComparisonRow { name: name.into(), status, file: "double:1.0".into(), live: "double:2.0".into() }
+        ComparisonRow { name: name.into(), status, file: Some(Field { kind: "double", value: "1.0".into() }), live: Some(Field { kind: "double", value: "2.0".into() }) }
     }
 
     fn display(app: &mut App, width: u16, height: u16) -> String {
@@ -438,6 +509,44 @@ mod tests {
         app.finish_execute(Err("write outcome unknown".into()));
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
         assert!(app.handle(key(KeyCode::Char('r'))) == Action::Refresh);
+    }
+
+    #[test]
+    fn typed_columns_align_values_and_status_colors() {
+        let mut app = App::new();
+        let mut a = entry("a", Status::Different);
+        let mut b = entry("b", Status::TypeMismatch);
+        a.file = Some(Field { kind: "bool", value: "true".into() });
+        b.file = Some(Field { kind: "integer_array", value: "[9]".into() });
+        app.finish_refresh(Ok(vec![a, b]));
+        let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+        terminal.draw(|frame| app.render(frame, "/robot/controller", Path::new("robot.yaml"))).unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines: Vec<String> = (0..24).map(|y| (0..110).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+        let (y1, x1) = lines.iter().enumerate().find_map(|(y, line)| line.find("true").map(|x| (y, x))).unwrap();
+        let (y2, x2) = lines.iter().enumerate().find_map(|(y, line)| line.find("[9]").map(|x| (y, x))).unwrap();
+        assert_eq!(x1, x2);
+        let status1 = lines[y1].find("different").unwrap();
+        let status2 = lines[y2].find("type_mismatch").unwrap();
+        assert_eq!(buffer[(status1 as u16, y1 as u16)].fg, Color::Yellow);
+        assert_eq!(buffer[(status2 as u16, y2 as u16)].fg, Color::Red);
+    }
+
+    #[test]
+    fn successful_write_refresh_keeps_notice_and_failure_is_stale() {
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
+        app.finish_execute(Ok("applied 1 parameter(s)".into()));
+        app.busy = Some(Job::RefreshAfterWrite);
+        assert!(app.state_label().contains("Refreshing after write"));
+        assert!(app.state_label().contains("applied 1 parameter(s)"));
+        app.finish_refresh(Err("network error".into()));
+        assert!(app.state_label().contains("stale snapshot"));
+        assert!(app.state_label().contains("applied 1 parameter(s)"));
+        assert!(app.must_refresh);
+        app.begin_refresh();
+        app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
+        assert!(!app.must_refresh);
     }
 
     #[test]
