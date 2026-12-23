@@ -1,5 +1,6 @@
 use crate::{
     Result,
+    files::{MAX_BYTES, read_source},
     native::{self, Value},
     valid_fqn,
 };
@@ -7,15 +8,14 @@ use ros_env::rcl_interfaces::msg::Parameter;
 use oneyaml::{Document, NodeKind, NodeRef, ScalarStyle};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, DirBuilder, File},
-    io::{Read, Write},
+    fs::{self, DirBuilder},
+    io::Write,
     ops::Range,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 
 struct Location {
@@ -242,25 +242,6 @@ fn typed(path: &Path, origins: &Origins) -> Result<Values> {
         maps.insert(node.clone(), values);
     }
     Ok(maps)
-}
-
-fn read_source(path: &Path) -> Result<String> {
-    // Read a bounded, single snapshot. Parse the same snapshot, not the live source.
-    if !fs::metadata(path)?.is_file() {
-        return Err("YAML source must be a regular file".into());
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BYTES {
-        return Err("YAML file too large".into());
-    }
-    let source = String::from_utf8(bytes)?;
-    if source.contains('\0') {
-        return Err("NUL in YAML source".into());
-    }
-    Ok(source)
 }
 
 pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {

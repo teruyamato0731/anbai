@@ -36,5 +36,28 @@ printf '%s\n' '/robot/controller:' '  ros__parameters:' '    kp: 1.0' '    kp: 2
 reject "$tmp/duplicate.yaml" /robot/controller kp 3.0
 printf '%s\n' '/robot/controller:' '  ros__parameters:' '    nested: {kp: 1.0}' '    nested.kp: 2.0' >"$tmp/collision.yaml"
 reject "$tmp/collision.yaml" /robot/controller nested.kp 3.0
+# Read-only YAML commands must reject special files promptly and retain
+# support for a symlink to a regular input, unlike save's stricter policy.
+ln -s "$file" "$tmp/regular-link.yaml"
+/anbai preview "$tmp/regular-link.yaml" /robot/controller nested.kp 2.5 >"$tmp/link.out"
+grep -Fxq -- '+      kp: 2.5 # keep comment' "$tmp/link.out"
+mkfifo "$tmp/fifo.yaml"
+ln -s "$tmp/fifo.yaml" "$tmp/fifo-link.yaml"
+truncate -s 1048577 "$tmp/oversized.yaml"
+printf '\377' >"$tmp/nonutf8.yaml"
+printf 'a\0b' >"$tmp/nul.yaml"
+for bad in "$tmp" "$tmp/fifo.yaml" "$tmp/fifo-link.yaml" "$tmp/oversized.yaml" "$tmp/nonutf8.yaml" "$tmp/nul.yaml"; do
+  for command in preview compare apply; do
+    status=0
+    if [[ "$command" == preview ]]; then
+      timeout 2 /anbai preview "$bad" /robot/controller nested.kp 2.5 >"$tmp/refuse.out" 2>"$tmp/refuse.err" || status=$?
+    else
+      timeout 2 /anbai "$command" "$bad" /robot/controller >"$tmp/refuse.out" 2>"$tmp/refuse.err" || status=$?
+    fi
+    [[ $status == 1 && ! -s "$tmp/refuse.out" && -s "$tmp/refuse.err" ]]
+  done
+done
+cmp "$file" "$tmp/original"
+echo ANBAI_YAML_SNAPSHOT_SMOKE_PASS
 echo ANBAI_YAML_PREVIEW_SMOKE_PASS
 

@@ -1,4 +1,4 @@
-//! Conservative same-directory file replacement for the first save command.
+//! Bounded YAML snapshots and conservative same-directory file replacement.
 use crate::Result;
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags},
@@ -13,7 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 
 fn no_xattrs(file: &File) -> Result<()> {
     if fs::flistxattr_query(file)? != 0 {
@@ -52,6 +52,44 @@ impl From<&Metadata> for Identity {
     }
 }
 
+// Inspect the descriptor that will actually be read. O_NONBLOCK avoids
+// hanging if the path is a FIFO (including a replaced path). Read-only
+// commands intentionally allow symlinks to regular files; save is stricter.
+pub(super) fn read_source(path: &Path) -> Result<String> {
+    // Refuse known special files before opening, and check again on the
+    // opened descriptor to avoid relying on the path-based check.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err("YAML source must be a regular file".into());
+    }
+    let file = File::from(fs::open(
+        path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(),
+    )?);
+    let before = file.metadata()?;
+    read_snapshot(&file, &before)
+}
+
+fn read_snapshot(mut file: &File, before: &Metadata) -> Result<String> {
+    if !before.is_file() {
+        return Err("YAML source must be a regular file".into());
+    }
+    if before.len() > MAX_BYTES as u64 {
+        return Err("YAML file too large".into());
+    }
+    let mut data = Vec::new();
+    (&mut file).take((MAX_BYTES + 1) as u64).read_to_end(&mut data)?;
+    if data.len() > MAX_BYTES {
+        return Err("YAML file too large".into());
+    }
+    if Identity::from(&file.metadata()?) != Identity::from(before) {
+        return Err("YAML source changed while reading".into());
+    }
+    let source = String::from_utf8(data)?;
+    if source.contains('\0') {
+        return Err("NUL in YAML source".into());
+    }
+    Ok(source)
+}
+
 #[derive(PartialEq, Eq)]
 struct Snapshot {
     identity: Identity,
@@ -59,7 +97,7 @@ struct Snapshot {
 }
 
 fn capture(parent: &File, name: &OsStr) -> Result<Snapshot> {
-    let mut file = File::from(fs::openat(
+    let file = File::from(fs::openat(
         parent, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
@@ -71,16 +109,8 @@ fn capture(parent: &File, name: &OsStr) -> Result<Snapshot> {
         return Err("save requires a writable owned regular file with one link and ordinary mode".into());
     }
     no_xattrs(&file)?;
-    let mut data = Vec::new();
-    (&mut file).take((MAX_BYTES + 1) as u64).read_to_end(&mut data)?;
+    let source = read_snapshot(&file, &before)?;
     let identity = Identity::from(&before);
-    if data.len() > MAX_BYTES || Identity::from(&file.metadata()?) != identity {
-        return Err("YAML source changed while reading".into());
-    }
-    let source = String::from_utf8(data)?;
-    if source.contains('\0') {
-        return Err("NUL in YAML source".into());
-    }
     Ok(Snapshot { identity, source })
 }
 
@@ -157,5 +187,27 @@ impl Drop for Temporary<'_> {
             // Only unlink the exclusively created name in our pinned directory.
             let _ = fs::unlinkat(self.directory, self.name.as_str(), AtFlags::empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_snapshot_when_open_file_metadata_changes() {
+        let path = std::env::temp_dir().join(format!(
+            "anbai-read-test-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let file = std::fs::OpenOptions::new().read(true).write(true)
+            .create_new(true).open(&path).unwrap();
+        // Keep just the descriptor: no persistent test file is needed.
+        std::fs::remove_file(path).unwrap();
+        file.set_len(1).unwrap();
+        let before = file.metadata().unwrap();
+        file.set_len(2).unwrap();
+        let error = read_snapshot(&file, &before).unwrap_err();
+        assert_eq!(error.to_string(), "YAML source changed while reading");
     }
 }
