@@ -133,7 +133,34 @@ def test():
         path.write_bytes(source)
         assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
         assert path.read_bytes() == golden
+        # Round trip through both public commands with the same typed scalar
+        # values and formatting, keeping the input YAML and other node intact.
+        original_path = path.with_name("original.yaml")
+        original_path.write_bytes(source)
+        golden_path = path.with_name("saved.yaml")
+        golden_path.write_bytes(golden)
+        assert "applied 6 parameter(s)" in run("apply", original_path, TARGET, "-y").stdout
+        changed_live = run("fetch", TARGET).stdout
+        assert changed_live != before
+        assert '"gain"\tdouble\t1.25' in changed_live
+        assert '"zero"\tdouble\t0.0' in changed_live
+        assert '"label"\tstring\t"old"' in changed_live
+        assert '"live_only"\tinteger\t42' in changed_live
+        assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert path.read_bytes() == source
+        assert run("fetch", TARGET).stdout == changed_live
+        assert "applied 6 parameter(s)" in run("apply", golden_path, TARGET, "-y").stdout
+        assert run("fetch", TARGET).stdout == before
+        assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert path.read_bytes() == golden
+        assert "no changes; no request sent" in run("apply", path, TARGET).stdout
+        assert "no changes; file not saved" in run("save", path, TARGET).stdout
+        assert original_path.read_bytes() == source
+        assert golden_path.read_bytes() == golden
+        original_path.unlink()
+        golden_path.unlink()
         assert sorted(p.name for p in Path(directory).iterdir()) == [path.name]
+        print("ANBAI_APPLY_SAVE_ROUND_TRIP_PASS")
 
         for bad, reason in (
             (source.replace(b"gain: 1.25 #", b"gain: 1 #"), "type mismatch"),
