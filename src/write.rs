@@ -1,0 +1,205 @@
+//! Shared write execution and typed TUI preview plans. No terminal I/O.
+use crate::{
+    Result, DISCOVERY, RESPONSE, POLL, apply, compare, discover_names, files, fqn,
+    local_ros, preview, read_live, render, save,
+};
+use rclrs::*;
+use ros_env::rcl_interfaces::{
+    msg::{Parameter, ParameterValue},
+    srv::{GetParameters, GetParameters_Request, GetParameters_Response,
+          SetParametersAtomically, SetParametersAtomically_Request, SetParametersAtomically_Response},
+};
+use std::{
+    collections::BTreeMap, fmt::Write as _, path::{Path, PathBuf}, sync::mpsc,
+    time::{Duration, Instant},
+};
+
+type Parameters = BTreeMap<String, ParameterValue>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction { Apply, Save }
+impl Direction {
+    pub(super) fn label(self) -> &'static str {
+        match self { Self::Apply => "Apply: File YAML -> Live ROS", Self::Save => "Save: Live ROS -> File YAML" }
+    }
+}
+
+enum Source {
+    Apply(files::ReadSource),
+    Save(files::Source),
+}
+
+pub(super) struct Plan {
+    path: PathBuf,
+    target: String,
+    direction: Direction,
+    source: Source,
+    file: Parameters,
+    live: Parameters,
+    changes: Vec<Parameter>,
+    candidate: Option<String>,
+    description: String,
+}
+
+impl Plan {
+    pub(super) fn prepare(path: &Path, target: &str, direction: Direction) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        let source = match direction {
+            Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
+            Direction::Save => Source::Save(files::Source::open(path)?),
+        };
+        let text = match &source { Source::Apply(s) => s.text(), Source::Save(s) => s.text() };
+        let file = preview::read_text(text, target)?.into_iter()
+            .map(|(name, value)| Ok((name, compare::into_ros(value)?))).collect::<Result<Parameters>>()?;
+        let (_context, mut executor, node, local_name) = local_ros()?;
+        let names = discover_names(&mut executor, &node, &local_name, Duration::from_millis(300))?;
+        let (names, values) = read_live(&mut executor, &node, target, &names)?;
+        let live: Parameters = names.into_iter().zip(values).collect();
+        let rows = compare::comparison_rows(&file, &live)?;
+        let (changes, candidate, original) = match &source {
+            Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
+            Source::Save(s) => {
+                let changes = save::plan(&file, &live)?;
+                let candidate = preview::save_candidate(s.text(), target, &changes)?;
+                (changes, Some(candidate), &file)
+            }
+        };
+        let mut description = format!("{}\nFile: {:?}\nNode: {target}\n{} parameter(s)\n", direction.label(), path, changes.len());
+        for change in &changes {
+            let current = original.get(&change.name).ok_or("missing original parameter")?;
+            let (kind, before) = render(current)?;
+            let (_, after) = render(&change.value)?;
+            writeln!(&mut description, "\n{:?} ({kind})\n  Before: {before}\n  After:  {after}", change.name)?;
+            // Keep the whole plan inspectable within the TUI scroll range.
+            if description.len() > 32 * 1024 {
+                return Err("TUI preview too large; use the explicit CLI dry-run and confirmation".into());
+            }
+        }
+        Ok((Self { path: path.to_owned(), target: target.to_owned(), direction, source, file, live, changes, candidate, description }, rows))
+    }
+
+    pub(super) fn direction(&self) -> Direction { self.direction }
+    pub(super) fn count(&self) -> usize { self.changes.len() }
+    pub(super) fn description(&self) -> &str { &self.description }
+
+    // Consume the exact reviewed plan; never re-plan or retry after confirmation.
+    pub(super) fn execute(self) -> Result<String> {
+        if self.changes.is_empty() { return Err("empty plan; no write".into()); }
+        let (_context, mut executor, node, _) = local_ros()?;
+        match self.source {
+            Source::Apply(source) => execute_apply(
+                &mut executor, &node, &self.target, &self.file, &self.live, self.changes,
+                || source.recheck(),
+            ),
+            Source::Save(source) => execute_save(
+                &mut executor, &node, &self.target, &self.file, &self.live,
+                &source, self.candidate.as_deref().ok_or("missing save candidate")?,
+                self.changes.len(), &self.path,
+            ),
+        }
+    }
+}
+
+// These functions are also the existing CLI's final execution path. They
+// retain the service timeouts, rejection semantics, atomic writes and readback.
+pub(super) fn execute_apply(
+    executor: &mut Executor, node: &Node, target: &str,
+    file: &Parameters, live: &Parameters, plan: Vec<Parameter>,
+    check_source: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+    // The ROS graph is only an observation. Abort when the target is
+    // missing or duplicated; this is not a uniqueness guarantee.
+    let service_name = format!("{target}/set_parameters_atomically");
+    let client = node.create_client::<SetParametersAtomically>(service_name.as_str())?;
+    let end = Instant::now() + DISCOVERY;
+    loop {
+        let count = node.get_node_names()?.iter()
+            .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+        if count > 1 {
+            return Err(format!("multiple visible nodes match {target}; no update sent").into());
+        }
+        if count == 1 && client.service_is_ready()? {
+            break;
+        }
+        if Instant::now() >= end {
+            return Err(format!("write service or unique visible node unavailable: {service_name}; no update sent").into());
+        }
+        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+    }
+
+    // Recheck the preflight observation immediately before the request.
+    // No compare-and-set primitive exists, so a race can still occur.
+    let observed = read_service!(executor, node, target, "get_parameters",
+        GetParameters, GetParameters_Response,
+        GetParameters_Request { names: file.keys().cloned().collect() });
+    apply::recheck(file, live, &observed.values)?;
+    check_source()?;
+    let count = node.get_node_names()?.iter()
+        .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+    if count != 1 {
+        return Err(format!("target graph entry changed before update: {target}; no update sent").into());
+    }
+
+    // Send exactly once. Any unconfirmed response is ambiguous, even
+    // if a later read happens to look unchanged.
+    let count = plan.len();
+    let (tx, rx) = mpsc::channel();
+    let pending = client.call_then(
+        SetParametersAtomically_Request { parameters: plan },
+        move |response: SetParametersAtomically_Response| {
+            let _ = tx.send(response);
+        },
+    ).map_err(|e| format!("write outcome unknown after send attempt: {e:?}; compare before deciding whether to retry"))?;
+    executor.spin(SpinOptions::new().timeout(RESPONSE).until_promise_resolved(pending))
+        .timeout_ok().first_error()
+        .map_err(|e| format!("write outcome unknown: {e:?}; compare before deciding whether to retry"))?;
+    let response = rx.try_recv().map_err(|_| "write outcome unknown: response timed out; compare before deciding whether to retry")?;
+    if !response.result.successful {
+        return Err(format!("atomic update rejected: {:?}", response.result.reason).into());
+    }
+
+    // A successful response is not an atomic compare-and-set. Verify
+    // every file parameter and report any failure without compensating writes.
+    let readback = (|| -> Result<_> {
+        let reply = read_service!(executor, node, target, "get_parameters",
+            GetParameters, GetParameters_Response,
+            GetParameters_Request { names: file.keys().cloned().collect() });
+        apply::verify(file, &reply.values)
+    })();
+    readback.map_err(|e| format!("atomic update accepted, but readback verification failed: {e}; no automatic retry or rollback"))?;
+    Ok(format!("applied {count} parameter(s); verified {} file parameter(s)", file.len()))
+}
+
+pub(super) fn execute_save(
+    executor: &mut Executor, node: &Node, target: &str,
+    file: &Parameters, live: &Parameters, source: &files::Source,
+    candidate: &str, changes_count: usize, path: &Path,
+) -> Result<String> {
+    // Service discovery can precede node graph discovery. Give the
+    // graph the same bounded observation window as apply, refusing duplicates.
+    let end = Instant::now() + DISCOVERY;
+    loop {
+        let count = node.get_node_names()?.iter()
+            .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+        if count > 1 {
+            return Err(format!("multiple visible nodes match {target}; file not saved").into());
+        }
+        if count == 1 { break; }
+        if Instant::now() >= end {
+            return Err(format!("unique visible node unavailable: {target}; file not saved").into());
+        }
+        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+    }
+    // Check the live observation again immediately before file commit.
+    // The ROS graph and the file replacement still have race windows.
+    let observed = read_service!(executor, node, target, "get_parameters",
+        GetParameters, GetParameters_Response,
+        GetParameters_Request { names: file.keys().cloned().collect() });
+    save::recheck(file, live, &observed.values)?;
+    let count = node.get_node_names()?.iter()
+        .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
+    if count != 1 {
+        return Err(format!("target graph entry changed before save: {target}; file not saved").into());
+    }
+    source.commit(candidate)?;
+    Ok(format!("saved {changes_count} parameter(s) to {path:?}"))
+}
