@@ -14,9 +14,12 @@ on:
       - 'tests/demo_image.py'
       - 'tests/tui_write.py'
       - '.github/workflows/demo.yml'
+      - '.github/actions/build-demo/**'
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  DEMO_IMAGE: ghcr.io/${{ github.repository_owner }}/anbai-demo-preview
 jobs:
   validate:
     if: github.event_name == 'pull_request'
@@ -31,7 +34,9 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: bash examples/docker/check-private-package.sh "$OWNER"
       - name: Build and verify the disposable demo image
-        run: bash examples/docker/check.sh
+        uses: ./.github/actions/build-demo
+        with:
+          image: ${{ env.DEMO_IMAGE }}
   publish:
     # Preview images only, from the private repository's main branch.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private
@@ -48,21 +53,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and verify the disposable demo image
-        run: bash examples/docker/check.sh
-      - name: Publish tested preview (private GHCR package)
+        id: demo
+        uses: ./.github/actions/build-demo
+        with:
+          image: ${{ env.DEMO_IMAGE }}
+      - name: Check private preview registry access
         env:
-          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: bash examples/docker/check-private-package.sh "$OWNER"
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the exact tested image
+        env:
+          TAGS: ${{ steps.demo.outputs.tags }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${OWNER,,}/anbai-demo-preview"
-          # Newly created GHCR packages default to private. Refuse a package
-          # which permits anonymous pulls, and fail closed on unknown responses.
-          bash examples/docker/check-private-package.sh "$OWNER"
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
-          docker tag anbai-demo "$image:lyrical-$GITHUB_SHA"
-          docker push "$image:lyrical-$GITHUB_SHA"
-          docker tag anbai-demo "$image:lyrical-preview"
-          docker push "$image:lyrical-preview"
-          docker logout ghcr.io
+          # Do not rebuild after testing. Each tag was verified to have the same
+          # local image ID as anbai-demo:ci.
+          while IFS= read -r tag; do
+            docker push "$tag"
+          done <<< "$TAGS"
           bash examples/docker/check-private-package.sh "$OWNER"

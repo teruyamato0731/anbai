@@ -1,0 +1,47 @@
+name: Build and test the disposable demo
+description: Load the exact image, then exercise both sync directions in an isolated PTY
+inputs:
+  image:
+    description: Registry image name
+    required: true
+outputs:
+  tags:
+    description: Fully qualified preview image tags
+    value: ${{ steps.meta.outputs.tags }}
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Docker metadata
+      id: meta
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        images: ${{ inputs.image }}
+        flavor: latest=false
+        tags: |
+          type=raw,value=lyrical-preview
+          type=sha,prefix=lyrical-,format=long
+    - name: Build and load runtime image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: examples/docker/Dockerfile
+        platforms: linux/amd64
+        load: true
+        push: false
+        tags: |
+          anbai-demo:ci
+          ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+    - name: Exercise the exact tagged image
+      shell: bash
+      env:
+        TAGS: ${{ steps.meta.outputs.tags }}
+      run: |
+        set -euo pipefail
+        test_id=$(docker image inspect --format '{{.Id}}' anbai-demo:ci)
+        while IFS= read -r tag; do
+          test -n "$tag"
+          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$test_id"
+        done <<< "$TAGS"
+        bash examples/docker/test-image.sh anbai-demo:ci
