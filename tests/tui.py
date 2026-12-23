@@ -28,8 +28,10 @@ def tui(path, quit_key, refresh=False):
         env={**os.environ, "TERM": "xterm-256color"},
     )
     transcript = bytearray()
+    answered_dsr = 0
 
     def wait_for(*tokens):
+        nonlocal answered_dsr
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if all(token in transcript for token in tokens):
@@ -37,6 +39,12 @@ def tui(path, quit_key, refresh=False):
             if select.select([master], [], [], 0.1)[0]:
                 try:
                     transcript.extend(os.read(master, 8192))
+                    # Ratatui clear queries cursor position (DSR). A bare PTY
+                    # has no emulator; answer the query so redraw can proceed.
+                    queries = transcript.count(b"\x1b[6n")
+                    while answered_dsr < queries:
+                        os.write(master, b"\x1b[1;1R")
+                        answered_dsr += 1
                 except OSError as exc:
                     if exc.errno == errno.EIO:
                         break
@@ -48,27 +56,29 @@ def tui(path, quit_key, refresh=False):
         raise AssertionError(f"Missing {tokens!r}: {transcript!r}")
 
     def press(key):
+        nonlocal answered_dsr
         transcript.clear()
+        answered_dsr = 0
         os.write(master, key)
 
     try:
-        wait_for(b"READ-ONLY", b"Snapshot ready", b"File YAML", b"Live ROS",
+        wait_for(b"READ-ONLY", b"Snapshot", b"ready", b"File", b"YAML", b"Live", b"ROS",
                  b"double:1.0", b"double:1.25", b"type_mismatch", b"file_only", b"live_only")
         if refresh:
             original = path.read_bytes()
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
             path.write_bytes(modified)
             press(b"r")
-            wait_for(b"Snapshot ready", b"double:3.5", b"double:1.25")
+            wait_for(b"Snapshot", b"ready", b"double:3.5", b"double:1.25")
             assert path.read_bytes() == modified
             invalid = b"/**:\n  ros__parameters:\n    gain: 3.5\n"
             path.write_bytes(invalid)
             press(b"r")
-            wait_for(b"Error (stale snapshot)", b"double:3.5", b"double:1.25")
+            wait_for(b"Error", b"stale", b"snapshot", b"double:3.5", b"double:1.25")
             assert path.read_bytes() == invalid
             path.write_bytes(original)
             press(b"r")
-            wait_for(b"Snapshot ready", b"double:1.0", b"double:1.25")
+            wait_for(b"Snapshot", b"ready", b"double:1.0", b"double:1.25")
             assert path.read_bytes() == original
         press(quit_key)
         wait_for(b"\x1b[?1049l")

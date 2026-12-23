@@ -33,10 +33,6 @@ jobs:
           docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-builder bash -ec '
             cp -r /checkout/. /tmp/anbai
             cd /tmp/anbai
-            cargo metadata --format-version 1 >/dev/null
-            echo CARGO_LOCK_BEGIN
-            cat Cargo.lock
-            echo CARGO_LOCK_END
             cargo test --locked
             cargo build --locked
             cp target/debug/anbai /out/anbai
