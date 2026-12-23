@@ -62,7 +62,7 @@ def tui(path, quit_key, refresh=False):
         os.write(master, key)
 
     try:
-        wait_for(b"MANUAL SYNC", b"Snapshot", b"ready", b"File", b"YAML", b"Live", b"ROS",
+        wait_for(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"File", b"YAML", b"Live", b"ROS",
                  b"double:1.0", b"double:1.25", b"type_mismatch", b"file_only", b"live_only")
         if refresh:
             original = path.read_bytes()

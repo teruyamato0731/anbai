@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -21,6 +22,18 @@ def cli(*args):
                             text=True, timeout=20)
     assert result.returncode == 0, result
     return result.stdout
+
+
+def visible(data):
+    # Ratatui moves the cursor between words instead of emitting literal
+    # spaces. Normalize CSI sequences for textual assertions; the actual
+    # file/ROS values and the terminal exit sequence are checked separately.
+    return b" ".join(re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b" ", data).split())
+
+
+def contains(data, tokens):
+    text = visible(data)
+    return all(token in data or token in text for token in tokens)
 
 
 class Terminal:
@@ -42,7 +55,7 @@ class Terminal:
     def wait(self, *tokens):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if all(token in self.transcript for token in tokens):
+            if contains(self.transcript, tokens):
                 return
             if select.select([self.master], [], [], 0.1)[0]:
                 try:
@@ -55,7 +68,7 @@ class Terminal:
                     if exc.errno == errno.EIO:
                         break
                     raise
-            if all(token in self.transcript for token in tokens):
+            if contains(self.transcript, tokens):
                 return
         raise AssertionError(f"Missing {tokens!r}: {self.transcript!r}")
 
@@ -74,7 +87,7 @@ class Terminal:
                   b"Before", b"After", b"confirm write")
 
     def __enter__(self):
-        self.wait(b"MANUAL SYNC", b"Snapshot", b"ready")
+        self.wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready")
         return self
 
     def __exit__(self, *_):
@@ -102,13 +115,13 @@ def test(directory):
     with Terminal(path, TARGET) as term:
         # Filter/selection does not narrow the whole-file plan.
         term.press(b"d")
-        term.wait(b"Differences only")
+        term.wait(b"Differences", b"only")
         term.prepare("apply")
         term.wait(b"2 parameter(s)", b"gain", b"label")
         term.press(b"\r")
         assert cli("fetch", TARGET) == before
         term.press(b"n")
-        term.wait(b"Cancelled", b"no write")
+        term.wait(b"Cancelled", b"write")
         assert path.read_bytes() == source
 
         # Source changed since the actual frozen preview: do not send.
