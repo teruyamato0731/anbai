@@ -66,8 +66,8 @@ is claimed.
 The source tree and byte spans come from oneyaml; the installed
 `rcl_yaml_param_parser` supplies ROS's typed values. The candidate is checked
 against the entire original parameter map, including other exact nodes.
-The small private C bridge is compiled against the installed ROS headers;
-a standard C compiler and archiver are required. No new ROS distribution
+The small private C bridge is used only for the native YAML parser and is compiled against the installed ROS headers;
+a standard C compiler and archiver are required. File replacement uses the already resolved `rustix` crate directly. No new ROS distribution
 or platform support is implied.
 
 

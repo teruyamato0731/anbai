@@ -1,50 +1,36 @@
 //! Conservative same-directory file replacement for the first save command.
 use crate::Result;
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags},
+    process::geteuid,
+};
 use std::{
-    ffi::{CString, c_char, c_int},
+    ffi::{OsStr, OsString},
     fs::{File, Metadata, Permissions},
-    io::{self, Read, Write},
-    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::{MetadataExt, PermissionsExt}}},
-    path::Path,
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
-unsafe extern "C" {
-    fn anbai_fs_open_directory(path: *const c_char) -> c_int;
-    fn anbai_fs_open_source(directory: c_int, name: *const c_char) -> c_int;
-    fn anbai_fs_create_temporary(directory: c_int, name: *const c_char) -> c_int;
-    fn anbai_fs_has_xattrs(fd: c_int) -> c_int;
-    fn anbai_fs_euid() -> u32;
-    fn anbai_fs_replace(directory: c_int, from: *const c_char, to: *const c_char) -> c_int;
-    fn anbai_fs_unlink(directory: c_int, name: *const c_char) -> c_int;
+
+fn no_xattrs(file: &File) -> Result<()> {
+    if fs::flistxattr_query(file)? != 0 {
+        return Err("extended attributes or ACLs are unsupported; file not saved".into());
+    }
+    Ok(())
 }
 
-fn fd_result(fd: c_int) -> io::Result<File> {
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: each successful open creates a unique owned descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-fn checked(code: c_int) -> io::Result<()> {
-    if code < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-}
-fn no_xattrs(file: &File) -> Result<()> {
-    // SAFETY: file owns a valid descriptor for the call.
-    match unsafe { anbai_fs_has_xattrs(file.as_raw_fd()) } {
-        0 => Ok(()),
-        1 => Err("extended attributes or ACLs are unsupported; file not saved".into()),
-        _ => Err(io::Error::last_os_error().into()),
-    }
-}
 fn owner() -> u32 {
-    // SAFETY: no pointers or other preconditions.
-    unsafe { anbai_fs_euid() }
+    geteuid().as_raw()
 }
-fn directory(path: &CString) -> Result<File> {
-    // SAFETY: path is a live NUL-terminated string.
-    let file = fd_result(unsafe { anbai_fs_open_directory(path.as_ptr()) })?;
+
+fn directory(path: &Path) -> Result<File> {
+    let file = File::from(fs::open(
+        path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
     let meta = file.metadata()?;
     if meta.uid() != owner() || meta.mode() & 0o022 != 0 {
         return Err("save requires a user-owned directory not writable by group/others".into());
@@ -72,9 +58,11 @@ struct Snapshot {
     source: String,
 }
 
-fn capture(parent: &File, name: &CString) -> Result<Snapshot> {
-    // SAFETY: parent owns a valid descriptor; name is a live C string.
-    let mut file = fd_result(unsafe { anbai_fs_open_source(parent.as_raw_fd(), name.as_ptr()) })?;
+fn capture(parent: &File, name: &OsStr) -> Result<Snapshot> {
+    let mut file = File::from(fs::openat(
+        parent, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
     let before = file.metadata()?;
     if !before.is_file() || before.nlink() != 1 || before.uid() != owner()
         || before.mode() & 0o7000 != 0 || before.mode() & 0o200 == 0
@@ -98,15 +86,15 @@ fn capture(parent: &File, name: &CString) -> Result<Snapshot> {
 
 pub(super) struct Source {
     directory: File,
-    directory_path: CString,
-    name: CString,
+    directory_path: PathBuf,
+    name: OsString,
     original: Snapshot,
 }
 impl Source {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let name = CString::new(path.file_name().ok_or("save requires a file name")?.as_bytes())?;
+        let name = path.file_name().ok_or("save requires a file name")?.to_owned();
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let directory_path = CString::new(parent.as_os_str().as_bytes())?;
+        let directory_path = parent.to_owned();
         let directory = directory(&directory_path)?;
         let original = capture(&directory, &name)?;
         Ok(Self { directory, directory_path, name, original })
@@ -129,11 +117,14 @@ impl Source {
         if candidate == self.text() { return Ok(()); }
         if candidate.len() > MAX_BYTES { return Err("candidate too large".into()); }
         self.recheck()?;
-        let name = CString::new(format!(".anbai-{}-{}.tmp", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()))?;
-        let parent = self.directory.as_raw_fd();
-        // SAFETY: parent and name are valid; exclusive creation never reuses a file.
-        let mut file = fd_result(unsafe { anbai_fs_create_temporary(parent, name.as_ptr()) })?;
+        let name = format!(".anbai-{}-{}.tmp", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
+        let parent = &self.directory;
+        let mut file = File::from(fs::openat(
+            parent, name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
         let mut temporary = Temporary { directory: &self.directory, name, replaced: false };
         let original = &self.original.identity;
         let meta = file.metadata()?;
@@ -146,10 +137,9 @@ impl Source {
         file.set_permissions(Permissions::from_mode(original.mode & 0o777))?;
         file.sync_all()?;
         self.recheck()?;
-        // SAFETY: both names are live C strings and refer to the pinned directory.
         // This is an atomic replacement, NOT a compare-and-swap. An independent
         // writer can still race after the recheck.
-        checked(unsafe { anbai_fs_replace(parent, temporary.name.as_ptr(), self.name.as_ptr()) })?;
+        fs::renameat(parent, temporary.name.as_str(), parent, self.name.as_os_str())?;
         temporary.replaced = true;
         self.directory.sync_all().map_err(|e| format!("YAML replacement visible but durability unknown: {e}; do not retry automatically"))?;
         Ok(())
@@ -158,14 +148,14 @@ impl Source {
 
 struct Temporary<'a> {
     directory: &'a File,
-    name: CString,
+    name: String,
     replaced: bool,
 }
 impl Drop for Temporary<'_> {
     fn drop(&mut self) {
         if !self.replaced {
-            // SAFETY: only unlink the exclusively created name in our pinned directory.
-            unsafe { anbai_fs_unlink(self.directory.as_raw_fd(), self.name.as_ptr()); }
+            // Only unlink the exclusively created name in our pinned directory.
+            let _ = fs::unlinkat(self.directory, self.name.as_str(), AtFlags::empty());
         }
     }
 }
