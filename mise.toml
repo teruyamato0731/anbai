@@ -1,0 +1,20 @@
+[tasks."demo:build"]
+description = "Build a local demo image from the current working tree"
+run = "docker build --platform linux/amd64 -f examples/docker/Dockerfile -t anbai-demo:local ."
+
+[tasks."demo:run"]
+description = "Run the existing local demo image in an isolated terminal"
+raw = true
+run = "docker run --rm -it --network none --pull never anbai-demo:local"
+
+[tasks.demo]
+description = "Build and open the local interactive demo"
+run = [
+  { task = "demo:build" },
+  { task = "demo:run" },
+]
+
+[tasks."demo:check"]
+description = "Build and test the local demo image with the disposable fixture"
+depends = ["demo:build"]
+run = "bash examples/docker/test-image.sh anbai-demo:local"

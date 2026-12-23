@@ -27,6 +27,26 @@ To run an exact commit, use the tag `sha-<full commit SHA>-lyrical`.
 
 ## Build locally
 
+With [mise](https://mise.jdx.dev/) and Docker installed, run these from your checkout:
+
+```sh
+mise run demo        # build the current working tree and start the TUI
+mise run demo:run    # reuse the previously built local image
+mise run demo:check  # build and test without opening the TUI
+```
+
+The local image is separate from the registry image. No merge, push, or registry login is needed.
+
+The build uses Docker BuildKit cache mounts for downloaded Cargo crates and
+compiled dependencies. Editing application source normally rebuilds anbai
+without downloading and compiling unchanged dependencies again. Target caches
+are separated by installed package versions and Rust toolchain (including host
+architecture). The first build, a new builder, or cache eviction requires a
+cold build. `demo:run` never rebuilds the image; use `demo` after source changes.
+No ROS 2 or Rust installation on the host is required.
+
+Without mise:
+
 ```sh
 bash examples/docker/check.sh
 docker run --rm -it --network none anbai-demo
