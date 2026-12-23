@@ -9,12 +9,19 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 COPY src/ src/
 COPY native/ native/
-RUN bash -ec 'source "/opt/ros/$ROS_DISTRO/setup.bash"; cargo build --locked --release'
+RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,target=/root/.cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    bash -ec 'source "/opt/ros/$ROS_DISTRO/setup.bash"; \
+      key=$( { dpkg-query -W; rustc -Vv; } | sha256sum | cut -d" " -f1); \
+      export CARGO_TARGET_DIR="/build/target/$key"; \
+      cargo build --locked --release; \
+      install -D "$CARGO_TARGET_DIR/release/anbai" /out/anbai'
 
 FROM ${ROS_IMAGE}
 LABEL org.opencontainers.image.source="https://github.com/teruyamato0731/anbai" \
       org.opencontainers.image.description="Disposable anbai ROS 2 parameter synchronization demo"
-COPY --from=build /build/target/release/anbai /usr/local/bin/anbai
+COPY --from=build /out/anbai /usr/local/bin/anbai
 COPY examples/demo_node.py examples/robot.yaml /opt/anbai-demo/
 COPY --chmod=755 examples/docker/demo.sh /usr/local/bin/anbai-demo
 ENV HOME=/tmp
