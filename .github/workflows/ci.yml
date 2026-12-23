@@ -68,3 +68,12 @@ jobs:
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 140 bash /tests/apply.sh
+
+      - name: Save typed live parameters to disposable YAML files
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network none -e ROS_DOMAIN_ID=84 \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+            "$ROS_IMAGE" timeout --kill-after=5 160 python3 /tests/save.py

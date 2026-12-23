@@ -2,7 +2,7 @@
 
 anbai (塩梅) is a ROS 2 parameter tool. It inspects the live ROS graph,
 reads node parameters, compares YAML to live parameters, and can preview a local YAML scalar edit without saving it.
-It can explicitly apply validated typed YAML values to an existing node. It does not write YAML or require a companion node on the target.
+It can explicitly apply validated typed YAML values to an existing node. It can also save validated live scalar values back to an existing YAML file. It does not require a companion node on the target.
 
 ## Build and run
 
@@ -66,8 +66,8 @@ is claimed.
 The source tree and byte spans come from oneyaml; the installed
 `rcl_yaml_param_parser` supplies ROS's typed values. The candidate is checked
 against the entire original parameter map, including other exact nodes.
-The small private C bridge is compiled against the installed ROS headers;
-a standard C compiler and archiver are required. No new ROS distribution
+The small private C bridge is used only for the native YAML parser and is compiled against the installed ROS headers;
+a standard C compiler and archiver are required. File replacement uses the already resolved `rustix` crate directly. No new ROS distribution
 or platform support is implied.
 
 
@@ -137,5 +137,47 @@ refuses if they changed since the initial plan. The graph can show duplicate
 nodes but cannot establish permanent uniqueness.
 The read, write and readback are separate service operations; ROS offers no
 compare-and-set guarantee here. Another writer or node restart can intervene.
-Use only on the intended node, when changing its parameters is safe. Files
-are never modified and there is no automatic sync.
+Use only on the intended node, when changing its parameters is safe. The apply command never modifies files; there is no automatic sync.
+
+
+## Save live values to an existing YAML file
+
+```sh
+# Show old/new values, ask for confirmation (default: no).
+./target/debug/anbai save robot.yaml /robot/controller
+# Validate and preview without saving.
+./target/debug/anbai save robot.yaml /robot/controller -n
+# Apply the same validated plan without asking.
+./target/debug/anbai save robot.yaml /robot/controller -y
+```
+
+The long options are `--dry-run` and `--yes`; rules are identical to apply.
+Save does not call a ROS set service. Each existing file parameter must have
+a live value of the same ROS type; live-only parameters are ignored. Changed
+scalars must use the preview subset (canonical decimal, boolean, or
+same-style single-line quoted strings). Changed arrays, new parameters and
+type changes are refused; unchanged arrays are preserved. The native parser
+must reproduce all desired typed values, including signed zero and unchanged
+parameters and other exact nodes. Only validated scalar spans are replaced.
+An empty plan does not replace the file.
+
+This first Linux implementation requires an existing bounded regular file
+owned by the effective user, with one hard link, owner write permission,
+ordinary mode and no extended attributes (including ACLs). The immediate
+parent must be user-owned and not writable by group or others. Final file
+and immediate parent symlinks are refused. The source is read once before
+discovery, its identity and bytes are rechecked before replacement, and the
+live values are rechecked before committing. The candidate is written to an
+exclusive same-directory temporary file with matching owner/group/mode,
+flushed, fsynced, atomically renamed over the source and the directory
+fsynced. A directory sync failure after rename reports that replacement is
+visible but durability is unknown. Do not retry automatically. Errors before
+rename leave the source unchanged; a process crash can leave a temporary file.
+
+Atomic replacement prevents a partial file, not conflicts with independent
+writers. Neither ROS observations nor the final source check and rename
+constitute compare-and-swap. A concurrent editor, directory movement or
+node change after the last check can still race. Do not simultaneously edit
+or replace the file while saving. An existing open descriptor can continue
+to refer to the previous inode. No autosync, watcher, crash-recovery,
+multi-file or nonlocal filesystem guarantee is provided.

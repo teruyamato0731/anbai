@@ -19,6 +19,7 @@ dependencies = [
  "oneyaml",
  "rclrs",
  "ros-env",
+ "rustix",
 ]
 
 [[package]]

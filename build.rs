@@ -43,7 +43,7 @@ fn main() {
     run(
         Command::new(env::var_os("AR").unwrap_or_else(|| "ar".into()))
             .arg("rcs")
-            .arg(out.join("libanbai_read_bridge.a"))
+            .arg(out.join("libanbai_parser_bridge.a"))
             .arg(&object),
     );
     println!("cargo:rustc-link-search=native={}", out.display());
@@ -55,7 +55,7 @@ fn main() {
         "cargo:rustc-link-search=native={}",
         rcutils.join("lib").display()
     );
-    println!("cargo:rustc-link-lib=static=anbai_read_bridge");
+    println!("cargo:rustc-link-lib=static=anbai_parser_bridge");
     println!("cargo:rustc-link-lib=dylib=rcl_yaml_param_parser");
     println!("cargo:rustc-link-lib=dylib=rcutils");
 }

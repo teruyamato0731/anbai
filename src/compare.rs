@@ -10,7 +10,7 @@ pub(super) fn read_file(path: &Path, target: &str) -> Result<Parameters> {
         .into_iter().map(|(name, value)| Ok((name, into_ros(value)?))).collect()
 }
 
-fn into_ros(value: Value) -> Result<ParameterValue> {
+pub(super) fn into_ros(value: Value) -> Result<ParameterValue> {
     let mut result = ParameterValue::default();
     match value {
         Value::Bool(v) => { result.type_ = 1; result.bool_value = v; }
