@@ -1,16 +1,18 @@
-mod native;
 mod apply;
 mod compare;
-mod preview;
 mod files;
+mod native;
+mod preview;
 mod save;
 mod tui;
 
 use rclrs::*;
 use ros_env::rcl_interfaces::{
     msg::ParameterValue,
-    srv::{GetParameters, GetParameters_Request, GetParameters_Response, ListParameters,
-          ListParameters_Request, ListParameters_Response},
+    srv::{
+        GetParameters, GetParameters_Request, GetParameters_Response, ListParameters,
+        ListParameters_Request, ListParameters_Response,
+    },
 };
 use std::{
     collections::BTreeMap,
@@ -52,22 +54,38 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
         ["nodes"] => Ok(Command::Nodes),
         ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, WriteMode::Confirm)),
         ["apply", path, fqn, "--dry-run" | "-n"] | ["apply", "--dry-run" | "-n", path, fqn]
-            if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, WriteMode::DryRun)),
+            if valid_fqn(fqn) =>
+        {
+            Ok(Command::Apply(path, fqn, WriteMode::DryRun))
+        }
         ["apply", path, fqn, "--yes" | "-y"] | ["apply", "--yes" | "-y", path, fqn]
-            if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, WriteMode::Yes)),
+            if valid_fqn(fqn) =>
+        {
+            Ok(Command::Apply(path, fqn, WriteMode::Yes))
+        }
         ["save", path, fqn] if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::Confirm)),
         ["save", path, fqn, "--dry-run" | "-n"] | ["save", "--dry-run" | "-n", path, fqn]
-            if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::DryRun)),
+            if valid_fqn(fqn) =>
+        {
+            Ok(Command::Save(path, fqn, WriteMode::DryRun))
+        }
         ["save", path, fqn, "--yes" | "-y"] | ["save", "--yes" | "-y", path, fqn]
-            if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::Yes)),
+            if valid_fqn(fqn) =>
+        {
+            Ok(Command::Save(path, fqn, WriteMode::Yes))
+        }
         ["tui", path, fqn] if valid_fqn(fqn) => Ok(Command::Tui(path, fqn)),
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
-        ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) =>
-            Ok(Command::Compare(path, fqn, true)),
-        ["preview", path, fqn, parameter, token] if valid_fqn(fqn) =>
-            Ok(Command::Preview(path, fqn, parameter, token)),
+        ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) => {
+            Ok(Command::Compare(path, fqn, true))
+        }
+        ["preview", path, fqn, parameter, token] if valid_fqn(fqn) => {
+            Ok(Command::Preview(path, fqn, parameter, token))
+        }
         ["fetch", fqn] if valid_fqn(fqn) => Ok(Command::Fetch(fqn)),
-        ["fetch", _] => Err("fetch requires a fully qualified ROS node name, e.g. /robot/controller"),
+        ["fetch", _] => {
+            Err("fetch requires a fully qualified ROS node name, e.g. /robot/controller")
+        }
         _ => Err("unknown command or incorrect arguments"),
     }
 }
@@ -76,7 +94,9 @@ fn valid_fqn(name: &str) -> bool {
     name.strip_prefix('/').is_some_and(|path| {
         path.split('/').all(|part| {
             let mut bytes = part.bytes();
-            bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
                 && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
     })
@@ -96,15 +116,27 @@ macro_rules! read_service {
             if Instant::now() >= end {
                 return Err(format!("service discovery timed out: {service_name}").into());
             }
-            $executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+            $executor
+                .spin(SpinOptions::spin_once().timeout(POLL))
+                .timeout_ok()
+                .first_error()?;
         }
         let (tx, rx) = mpsc::channel();
-        let pending = client.call_then($request, move |response: $reply| {
-            let _ = tx.send(response);
-        }).map_err(|e| format!("request could not be sent to {service_name}: {e:?}"))?;
-        $executor.spin(SpinOptions::new().timeout(RESPONSE).until_promise_resolved(pending))
-            .timeout_ok().first_error()?;
-        rx.try_recv().map_err(|_| format!("response timed out: {service_name}"))?
+        let pending = client
+            .call_then($request, move |response: $reply| {
+                let _ = tx.send(response);
+            })
+            .map_err(|e| format!("request could not be sent to {service_name}: {e:?}"))?;
+        $executor
+            .spin(
+                SpinOptions::new()
+                    .timeout(RESPONSE)
+                    .until_promise_resolved(pending),
+            )
+            .timeout_ok()
+            .first_error()?;
+        rx.try_recv()
+            .map_err(|_| format!("response timed out: {service_name}"))?
     }};
 }
 
@@ -146,9 +178,14 @@ fn discover_names(
     // DDS discovery is asynchronous. A bounded snapshot, not an inventory.
     let end = Instant::now() + discovery_window;
     while Instant::now() < end {
-        executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
+        executor
+            .spin(SpinOptions::spin_once().timeout(POLL))
+            .timeout_ok()
+            .first_error()?;
     }
-    let mut names: Vec<_> = node.get_node_names()?.into_iter()
+    let mut names: Vec<_> = node
+        .get_node_names()?
+        .into_iter()
         .filter(|entry| entry.name != local_name)
         .map(|entry| fqn(&entry.namespace, &entry.name))
         .collect();
@@ -163,22 +200,45 @@ fn read_live(
     target: &str,
     names: &[String],
 ) -> Result<(Vec<String>, Vec<ParameterValue>)> {
-    if names.iter().filter(|name| name.as_str() == target).take(2).count() == 2 {
+    if names
+        .iter()
+        .filter(|name| name.as_str() == target)
+        .take(2)
+        .count()
+        == 2
+    {
         return Err(format!("multiple visible nodes match {target}").into());
     }
 
-    let listed = read_service!(executor, node, target, "list_parameters",
-        ListParameters, ListParameters_Response,
-        ListParameters_Request { prefixes: vec![], depth: 0 });
+    let listed = read_service!(
+        executor,
+        node,
+        target,
+        "list_parameters",
+        ListParameters,
+        ListParameters_Response,
+        ListParameters_Request {
+            prefixes: vec![],
+            depth: 0
+        }
+    );
     let mut parameters = listed.result.names;
     parameters.sort_unstable();
     parameters.dedup();
     let values = if parameters.is_empty() {
         Vec::new()
     } else {
-        let reply = read_service!(executor, node, target, "get_parameters",
-            GetParameters, GetParameters_Response,
-            GetParameters_Request { names: parameters.clone() });
+        let reply = read_service!(
+            executor,
+            node,
+            target,
+            "get_parameters",
+            GetParameters,
+            GetParameters_Response,
+            GetParameters_Request {
+                names: parameters.clone()
+            }
+        );
         if parameters.len() != reply.values.len() {
             return Err(format!("parameter response length mismatch from {target}").into());
         }
@@ -188,10 +248,18 @@ fn read_live(
 }
 
 // Shared YAML and live typed observations; no set service or file write.
-fn comparison_snapshot(path: &std::path::Path, target: &str) -> Result<Vec<compare::ComparisonRow>> {
+fn comparison_snapshot(
+    path: &std::path::Path,
+    target: &str,
+) -> Result<Vec<compare::ComparisonRow>> {
     let file = compare::read_file(path, target)?;
     let (_context, mut executor, node, local_name) = local_ros()?;
-    let names = discover_names(&mut executor, &node, &local_name, Duration::from_millis(300))?;
+    let names = discover_names(
+        &mut executor,
+        &node,
+        &local_name,
+        Duration::from_millis(300),
+    )?;
     let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
     let live = parameters.into_iter().zip(values).collect();
     compare::comparison_rows(&file, &live)
@@ -213,11 +281,15 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         _ => None,
     };
     let file: Option<BTreeMap<String, ParameterValue>> = match command {
-        Command::Save(_, target, _) => Some(preview::read_text(source.as_ref().unwrap().text(), target)?
-            .into_iter().map(|(name, value)| Ok((name, compare::into_ros(value)?)))
-            .collect::<Result<_>>()?),
-        Command::Compare(path, target, _) | Command::Apply(path, target, _) =>
-            Some(compare::read_file(std::path::Path::new(path), target)?),
+        Command::Save(_, target, _) => Some(
+            preview::read_text(source.as_ref().unwrap().text(), target)?
+                .into_iter()
+                .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
+                .collect::<Result<_>>()?,
+        ),
+        Command::Compare(path, target, _) | Command::Apply(path, target, _) => {
+            Some(compare::read_file(std::path::Path::new(path), target)?)
+        }
         _ => None,
     };
     let (_context, mut executor, node, local_name) = local_ros()?;
@@ -225,7 +297,9 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
     // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
-        Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) | Command::Save(..) => Duration::from_millis(300),
+        Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) | Command::Save(..) => {
+            Duration::from_millis(300)
+        }
         Command::Help | Command::Preview(..) | Command::Tui(..) => unreachable!(),
     };
     let names = discover_names(&mut executor, &node, &local_name, discovery_window)?;
@@ -237,7 +311,10 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         return Ok(());
     }
     let target = match command {
-        Command::Fetch(target) | Command::Compare(_, target, _) | Command::Apply(_, target, _) | Command::Save(_, target, _) => target,
+        Command::Fetch(target)
+        | Command::Compare(_, target, _)
+        | Command::Apply(_, target, _)
+        | Command::Save(_, target, _) => target,
         _ => unreachable!(),
     };
     let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
@@ -248,7 +325,11 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
             let changes = save::plan(&file, &live)?;
             let candidate = preview::save_candidate(source.text(), target, &changes)?;
             if mode == WriteMode::DryRun {
-                writeln!(out, "dry-run: {} parameter(s); file not saved", changes.len())?;
+                writeln!(
+                    out,
+                    "dry-run: {} parameter(s); file not saved",
+                    changes.len()
+                )?;
                 return apply::write_plan(&changes, &file, out);
             }
             if changes.is_empty() {
@@ -259,13 +340,27 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 if !interactive {
                     return Err("confirmation requires a terminal; use --dry-run to inspect or --yes to save; file not saved".into());
                 }
-                writeln!(out, "Proposed changes from {target} to {path:?}: {} parameter(s)", changes.len())?;
+                writeln!(
+                    out,
+                    "Proposed changes from {target} to {path:?}: {} parameter(s)",
+                    changes.len()
+                )?;
                 apply::write_plan(&changes, &file, &mut out)?;
                 if !apply::confirm(io::stdin().lock(), &mut out, "Save these changes? [y/N] ")? {
                     return Err("save cancelled; file not saved".into());
                 }
             }
-            let message = write::execute_save(&mut executor, &node, target, &file, &live, source, &candidate, changes.len(), std::path::Path::new(path))?;
+            let message = write::execute_save(
+                &mut executor,
+                &node,
+                target,
+                &file,
+                &live,
+                source,
+                &candidate,
+                changes.len(),
+                std::path::Path::new(path),
+            )?;
             writeln!(out, "{message}")?;
             return Ok(());
         }
@@ -283,14 +378,19 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 if !interactive {
                     return Err("confirmation requires a terminal; use --dry-run to inspect or --yes to apply; no update sent".into());
                 }
-                writeln!(out, "Proposed changes to {target}: {} parameter(s)", plan.len())?;
+                writeln!(
+                    out,
+                    "Proposed changes to {target}: {} parameter(s)",
+                    plan.len()
+                )?;
                 apply::write_plan(&plan, &live, &mut out)?;
                 if !apply::confirm(io::stdin().lock(), &mut out, "Apply these changes? [y/N] ")? {
                     return Err("apply cancelled; no update sent".into());
                 }
             }
 
-            let message = write::execute_apply(&mut executor, &node, target, &file, &live, plan, || Ok(()))?;
+            let message =
+                write::execute_apply(&mut executor, &node, target, &file, &live, plan, || Ok(()))?;
             writeln!(out, "{message}")?;
             return Ok(());
         }
@@ -306,7 +406,11 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let Some(args) = args.iter().map(|arg| arg.to_str()).collect::<Option<Vec<_>>>() else {
+    let Some(args) = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()
+    else {
         eprintln!("anbai: arguments must be valid UTF-8");
         return ExitCode::from(2);
     };
@@ -338,26 +442,88 @@ mod tests {
 
     #[test]
     fn parses_only_absolute_fetch_targets() {
-        assert_eq!(parse(&["fetch", "/robot/controller"]), Ok(Command::Fetch("/robot/controller")));
-        for invalid in ["robot/controller", "/", "/robot/", "/robot//controller", "/a-b", "/a/9", "/a/../b", "/a/~"] {
+        assert_eq!(
+            parse(&["fetch", "/robot/controller"]),
+            Ok(Command::Fetch("/robot/controller"))
+        );
+        for invalid in [
+            "robot/controller",
+            "/",
+            "/robot/",
+            "/robot//controller",
+            "/a-b",
+            "/a/9",
+            "/a/../b",
+            "/a/~",
+        ] {
             assert!(parse(&["fetch", invalid]).is_err(), "{invalid}");
         }
-        assert_eq!(parse(&["tui", "robot.yaml", "/robot/controller"]), Ok(Command::Tui("robot.yaml", "/robot/controller")));
+        assert_eq!(
+            parse(&["tui", "robot.yaml", "/robot/controller"]),
+            Ok(Command::Tui("robot.yaml", "/robot/controller"))
+        );
         assert!(parse(&["tui", "robot.yaml", "relative"]).is_err());
         assert!(parse(&["tui", "robot.yaml", "/robot/controller", "-y"]).is_err());
-        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller"]), Ok(Command::Compare("robot.yaml", "/robot/controller", false)));
-        assert_eq!(parse(&["compare", "robot.yaml", "/robot/controller", "--differences-only"]), Ok(Command::Compare("robot.yaml", "/robot/controller", true)));
+        assert_eq!(
+            parse(&["compare", "robot.yaml", "/robot/controller"]),
+            Ok(Command::Compare("robot.yaml", "/robot/controller", false))
+        );
+        assert_eq!(
+            parse(&[
+                "compare",
+                "robot.yaml",
+                "/robot/controller",
+                "--differences-only"
+            ]),
+            Ok(Command::Compare("robot.yaml", "/robot/controller", true))
+        );
         assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
         assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
-        assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", WriteMode::Confirm)));
-        for (flag, mode) in [("--dry-run", WriteMode::DryRun), ("-n", WriteMode::DryRun), ("--yes", WriteMode::Yes), ("-y", WriteMode::Yes)] {
-            assert_eq!(parse(&["apply", "robot.yaml", "/robot/controller", flag]), Ok(Command::Apply("robot.yaml", "/robot/controller", mode)));
-            assert_eq!(parse(&["apply", flag, "robot.yaml", "/robot/controller"]), Ok(Command::Apply("robot.yaml", "/robot/controller", mode)));
+        assert_eq!(
+            parse(&["apply", "robot.yaml", "/robot/controller"]),
+            Ok(Command::Apply(
+                "robot.yaml",
+                "/robot/controller",
+                WriteMode::Confirm
+            ))
+        );
+        for (flag, mode) in [
+            ("--dry-run", WriteMode::DryRun),
+            ("-n", WriteMode::DryRun),
+            ("--yes", WriteMode::Yes),
+            ("-y", WriteMode::Yes),
+        ] {
+            assert_eq!(
+                parse(&["apply", "robot.yaml", "/robot/controller", flag]),
+                Ok(Command::Apply("robot.yaml", "/robot/controller", mode))
+            );
+            assert_eq!(
+                parse(&["apply", flag, "robot.yaml", "/robot/controller"]),
+                Ok(Command::Apply("robot.yaml", "/robot/controller", mode))
+            );
         }
-        assert_eq!(parse(&["save", "robot.yaml", "/robot/controller"]), Ok(Command::Save("robot.yaml", "/robot/controller", WriteMode::Confirm)));
-        for (flag, mode) in [("--dry-run", WriteMode::DryRun), ("-n", WriteMode::DryRun), ("--yes", WriteMode::Yes), ("-y", WriteMode::Yes)] {
-            assert_eq!(parse(&["save", "robot.yaml", "/robot/controller", flag]), Ok(Command::Save("robot.yaml", "/robot/controller", mode)));
-            assert_eq!(parse(&["save", flag, "robot.yaml", "/robot/controller"]), Ok(Command::Save("robot.yaml", "/robot/controller", mode)));
+        assert_eq!(
+            parse(&["save", "robot.yaml", "/robot/controller"]),
+            Ok(Command::Save(
+                "robot.yaml",
+                "/robot/controller",
+                WriteMode::Confirm
+            ))
+        );
+        for (flag, mode) in [
+            ("--dry-run", WriteMode::DryRun),
+            ("-n", WriteMode::DryRun),
+            ("--yes", WriteMode::Yes),
+            ("-y", WriteMode::Yes),
+        ] {
+            assert_eq!(
+                parse(&["save", "robot.yaml", "/robot/controller", flag]),
+                Ok(Command::Save("robot.yaml", "/robot/controller", mode))
+            );
+            assert_eq!(
+                parse(&["save", flag, "robot.yaml", "/robot/controller"]),
+                Ok(Command::Save("robot.yaml", "/robot/controller", mode))
+            );
         }
         assert!(parse(&["save", "robot.yaml", "/robot/controller", "-n", "-y"]).is_err());
         assert!(parse(&["apply", "robot.yaml", "/robot/controller", "-n", "-y"]).is_err());
@@ -372,10 +538,23 @@ mod tests {
     fn names_and_parameter_values_are_unambiguous() {
         assert_eq!(fqn("/", "controller"), "/controller");
         assert_eq!(fqn("/robot", "controller"), "/robot/controller");
-        let value = ParameterValue { type_: 4, string_value: "x\ny\tz".into(), ..Default::default() };
+        let value = ParameterValue {
+            type_: 4,
+            string_value: "x\ny\tz".into(),
+            ..Default::default()
+        };
         assert_eq!(render(&value).unwrap(), ("string", "\"x\\ny\\tz\"".into()));
-        let empty = ParameterValue { type_: 7, ..Default::default() };
+        let empty = ParameterValue {
+            type_: 7,
+            ..Default::default()
+        };
         assert_eq!(render(&empty).unwrap(), ("integer_array", "[]".into()));
-        assert!(render(&ParameterValue { type_: 255, ..Default::default() }).is_err());
+        assert!(
+            render(&ParameterValue {
+                type_: 255,
+                ..Default::default()
+            })
+            .is_err()
+        );
     }
 }

@@ -40,6 +40,11 @@ stderr with a nonzero exit status.
 ARM64, other ROS 2 distributions, and additional middleware configurations
 are not part of this milestone.
 
+## Development formatting
+
+Use the pinned Rust toolchain's formatter: `cargo fmt --all`.
+CI runs `cargo fmt --all -- --check` before building and testing.
+
 ## Preview a YAML edit without saving
 
 ```sh
