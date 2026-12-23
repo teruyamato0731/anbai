@@ -182,7 +182,7 @@ or replace the file while saving. An existing open descriptor can continue
 to refer to the previous inode. No autosync, watcher, crash-recovery,
 multi-file or nonlocal filesystem guarantee is provided.
 
-## Interactive read-only comparison
+## Interactive comparison and explicit sync
 
 ```sh
 ./target/debug/anbai tui robot.yaml /robot/controller
@@ -195,8 +195,27 @@ arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
 are shown together with the comparison status. A refresh runs off the terminal
 thread, and retains the previous snapshot while reading or on failure, explicitly
 marked stale. The read is not an atomic snapshot. There is no automatic refresh
-or synchronization, no edit control, no ROS set service, and no file write.
+or synchronization and no per-parameter edit control.
+
+- Press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
+  (Live ROS → File YAML). The worker reads a fresh typed plan of **all** file
+  parameters, not just filtered or selected rows, and displays the direction,
+  exact target and before/after values; scroll with j/k or arrows.
+- Only a deliberate `y` key confirms; `n` or Escape cancels. Enter and repeated
+  confirmation events do not execute. An invalid or empty plan cannot write.
+  After confirmation the same CLI atomic execution paths and type constraints
+  apply. Apply additionally refuses if file bytes or identity changed since
+  the TUI preview; Save uses its existing strict source checks and atomic
+  same-directory replacement. A changed live value refuses either direction.
+- One worker runs at a time. A confirmed write cannot be cancelled by quitting;
+  wait for its reported result. After success or error, press `r` to refresh
+  before preparing a new plan. An unknown outcome is not a cancellation and
+  no automatic retry or rollback is attempted. Race windows and the lack of
+  compare-and-set still apply. Use disposable fixtures first.
+
 If quitting during a read, terminal restoration precedes waiting for the
 bounded current read to finish. The supported ROS distributions/platform remain
 Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
 input.
+
+To try both directions without hardware, see the [disposable demo](examples/README.md).

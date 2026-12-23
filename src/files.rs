@@ -56,6 +56,10 @@ impl From<&Metadata> for Identity {
 // hanging if the path is a FIFO (including a replaced path). Read-only
 // commands intentionally allow symlinks to regular files; save is stricter.
 pub(super) fn read_source(path: &Path) -> Result<String> {
+    Ok(capture_read(path)?.source)
+}
+
+fn capture_read(path: &Path) -> Result<Snapshot> {
     // Refuse known special files before opening, and check again on the
     // opened descriptor to avoid relying on the path-based check.
     if !std::fs::metadata(path)?.is_file() {
@@ -65,7 +69,7 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
         path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(),
     )?);
     let before = file.metadata()?;
-    read_snapshot(&file, &before)
+    Ok(Snapshot { identity: Identity::from(&before), source: read_snapshot(&file, &before)? })
 }
 
 fn read_snapshot(mut file: &File, before: &Metadata) -> Result<String> {
@@ -94,6 +98,25 @@ fn read_snapshot(mut file: &File, before: &Metadata) -> Result<String> {
 struct Snapshot {
     identity: Identity,
     source: String,
+}
+
+// TUI apply freezes the same descriptor-checked bytes and identity shown in
+// the preview. Symlinks to regular files remain supported for read/apply.
+pub(super) struct ReadSource {
+    path: PathBuf,
+    original: Snapshot,
+}
+impl ReadSource {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        Ok(Self { path: path.to_owned(), original: capture_read(path)? })
+    }
+    pub(super) fn text(&self) -> &str { &self.original.source }
+    pub(super) fn recheck(&self) -> Result<()> {
+        if capture_read(&self.path).map_err(|e| format!("YAML source unavailable during preflight: {e}; no update sent"))? != self.original {
+            return Err("YAML source changed since preview; no update sent".into());
+        }
+        Ok(())
+    }
 }
 
 fn capture(parent: &File, name: &OsStr) -> Result<Snapshot> {

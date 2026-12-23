@@ -10,8 +10,7 @@ use rclrs::*;
 use ros_env::rcl_interfaces::{
     msg::ParameterValue,
     srv::{GetParameters, GetParameters_Request, GetParameters_Response, ListParameters,
-          ListParameters_Request, ListParameters_Response,
-          SetParametersAtomically, SetParametersAtomically_Request, SetParametersAtomically_Response},
+          ListParameters_Request, ListParameters_Response},
 };
 use std::{
     collections::BTreeMap,
@@ -108,6 +107,8 @@ macro_rules! read_service {
         rx.try_recv().map_err(|_| format!("response timed out: {service_name}"))?
     }};
 }
+
+mod write;
 
 fn render(value: &ParameterValue) -> Result<(&'static str, String)> {
     let formatted = match value.type_ {
@@ -264,34 +265,8 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                     return Err("save cancelled; file not saved".into());
                 }
             }
-            // Service discovery can precede node graph discovery. Give the
-            // graph the same bounded observation window as apply, refusing duplicates.
-            let end = Instant::now() + DISCOVERY;
-            loop {
-                let count = node.get_node_names()?.iter()
-                    .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
-                if count > 1 {
-                    return Err(format!("multiple visible nodes match {target}; file not saved").into());
-                }
-                if count == 1 { break; }
-                if Instant::now() >= end {
-                    return Err(format!("unique visible node unavailable: {target}; file not saved").into());
-                }
-                executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
-            }
-            // Check the live observation again immediately before file commit.
-            // The ROS graph and the file replacement still have race windows.
-            let observed = read_service!(executor, node, target, "get_parameters",
-                GetParameters, GetParameters_Response,
-                GetParameters_Request { names: file.keys().cloned().collect() });
-            save::recheck(&file, &live, &observed.values)?;
-            let count = node.get_node_names()?.iter()
-                .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
-            if count != 1 {
-                return Err(format!("target graph entry changed before save: {target}; file not saved").into());
-            }
-            source.commit(&candidate)?;
-            writeln!(out, "saved {} parameter(s) to {path:?}", changes.len())?;
+            let message = write::execute_save(&mut executor, &node, target, &file, &live, source, &candidate, changes.len(), std::path::Path::new(path))?;
+            writeln!(out, "{message}")?;
             return Ok(());
         }
         if let Command::Apply(_, _, mode) = command {
@@ -315,66 +290,8 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 }
             }
 
-            // The ROS graph is only an observation. Abort when the target is
-            // missing or duplicated; this is not a uniqueness guarantee.
-            let service_name = format!("{target}/set_parameters_atomically");
-            let client = node.create_client::<SetParametersAtomically>(service_name.as_str())?;
-            let end = Instant::now() + DISCOVERY;
-            loop {
-                let count = node.get_node_names()?.iter()
-                    .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
-                if count > 1 {
-                    return Err(format!("multiple visible nodes match {target}; no update sent").into());
-                }
-                if count == 1 && client.service_is_ready()? {
-                    break;
-                }
-                if Instant::now() >= end {
-                    return Err(format!("write service or unique visible node unavailable: {service_name}; no update sent").into());
-                }
-                executor.spin(SpinOptions::spin_once().timeout(POLL)).timeout_ok().first_error()?;
-            }
-
-            // Recheck the preflight observation immediately before the request.
-            // No compare-and-set primitive exists, so a race can still occur.
-            let observed = read_service!(executor, node, target, "get_parameters",
-                GetParameters, GetParameters_Response,
-                GetParameters_Request { names: file.keys().cloned().collect() });
-            apply::recheck(&file, &live, &observed.values)?;
-            let count = node.get_node_names()?.iter()
-                .filter(|entry| fqn(&entry.namespace, &entry.name) == target).take(2).count();
-            if count != 1 {
-                return Err(format!("target graph entry changed before update: {target}; no update sent").into());
-            }
-
-            // Send exactly once. Any unconfirmed response is ambiguous, even
-            // if a later read happens to look unchanged.
-            let count = plan.len();
-            let (tx, rx) = mpsc::channel();
-            let pending = client.call_then(
-                SetParametersAtomically_Request { parameters: plan },
-                move |response: SetParametersAtomically_Response| {
-                    let _ = tx.send(response);
-                },
-            ).map_err(|e| format!("write outcome unknown after send attempt: {e:?}; compare before deciding whether to retry"))?;
-            executor.spin(SpinOptions::new().timeout(RESPONSE).until_promise_resolved(pending))
-                .timeout_ok().first_error()
-                .map_err(|e| format!("write outcome unknown: {e:?}; compare before deciding whether to retry"))?;
-            let response = rx.try_recv().map_err(|_| "write outcome unknown: response timed out; compare before deciding whether to retry")?;
-            if !response.result.successful {
-                return Err(format!("atomic update rejected: {:?}", response.result.reason).into());
-            }
-
-            // A successful response is not an atomic compare-and-set. Verify
-            // every file parameter and report any failure without compensating writes.
-            let readback = (|| -> Result<_> {
-                let reply = read_service!(executor, node, target, "get_parameters",
-                    GetParameters, GetParameters_Response,
-                    GetParameters_Request { names: file.keys().cloned().collect() });
-                apply::verify(&file, &reply.values)
-            })();
-            readback.map_err(|e| format!("atomic update accepted, but readback verification failed: {e}; no automatic retry or rollback"))?;
-            writeln!(out, "applied {count} parameter(s); verified {} file parameter(s)", file.len())?;
+            let message = write::execute_apply(&mut executor, &node, target, &file, &live, plan, || Ok(()))?;
+            writeln!(out, "{message}")?;
             return Ok(());
         }
         let differences_only = matches!(command, Command::Compare(_, _, true));

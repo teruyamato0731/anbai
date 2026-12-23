@@ -1,0 +1,331 @@
+"""Exercise explicit TUI writes in a PTY with disposable files and ROS nodes."""
+import codecs
+import errno
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+TARGET = "/apply_test/target"
+SLOW = "/apply_test/slow"
+
+
+def cli(*args):
+    result = subprocess.run(["/anbai", *map(str, args)], capture_output=True,
+                            text=True, timeout=20)
+    assert result.returncode == 0, result
+    return result.stdout
+
+
+class Screen:
+    """Small VT100 subset for reconstructing Ratatui's actual diff-rendered screen."""
+    CSI = re.compile(r"\x1b\[([0-?]*)([ -/]*)([@-~])")
+
+    def __init__(self, cols, rows):
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.pending = ""
+        self.resize(cols, rows)
+
+    def resize(self, cols, rows):
+        self.cols, self.rows = cols, rows
+        self.cells = [[" "] * cols for _ in range(rows)]
+        self.x = self.y = 0
+
+    def feed(self, data):
+        self.pending += self.decoder.decode(data)
+        i = 0
+        while i < len(self.pending):
+            char = self.pending[i]
+            if char == "\x1b":
+                if i + 1 == len(self.pending):
+                    break
+                if self.pending[i + 1] == "[":
+                    match = self.CSI.match(self.pending, i)
+                    if match is None:
+                        break
+                    params, _, command = match.groups()
+                    if command in ("H", "f"):
+                        values = (params.split(";") + ["1", "1"])[:2]
+                        self.y = min(self.rows - 1, max(0, int(values[0] or "1") - 1))
+                        self.x = min(self.cols - 1, max(0, int(values[1] or "1") - 1))
+                    elif command == "J" and params in ("2", "3"):
+                        self.cells = [[" "] * self.cols for _ in range(self.rows)]
+                    elif command == "K":
+                        if params == "2":
+                            self.cells[self.y] = [" "] * self.cols
+                        else:
+                            self.cells[self.y][self.x:] = [" "] * (self.cols - self.x)
+                    elif command in ("A", "B", "C", "D"):
+                        count = int(params or "1")
+                        if command == "A":
+                            self.y = max(0, self.y - count)
+                        elif command == "B":
+                            self.y = min(self.rows - 1, self.y + count)
+                        elif command == "C":
+                            self.x = min(self.cols - 1, self.x + count)
+                        else:
+                            self.x = max(0, self.x - count)
+                    # Ignore SGR, alternate screen/cursor modes, and DSR.
+                    i = match.end()
+                    continue
+                i += 2
+                continue
+            if char == "\r":
+                self.x = 0
+            elif char == "\n":
+                self.y = min(self.rows - 1, self.y + 1)
+            elif char == "\b":
+                self.x = max(0, self.x - 1)
+            elif char >= " ":
+                if self.x < self.cols:
+                    self.cells[self.y][self.x] = char
+                    self.x += 1
+            i += 1
+        self.pending = self.pending[i:]
+
+    def text(self):
+        return "\n".join("".join(row) for row in self.cells)
+
+
+class Terminal:
+    def __init__(self, path, target):
+        self.master, self.slave = pty.openpty()
+        self.screen = Screen(110, 26)
+        self.resize(110, 26)
+        self.initial = termios.tcgetattr(self.slave)
+        self.process = subprocess.Popen(
+            ["/anbai", "tui", str(path), target], stdin=self.slave,
+            stdout=self.slave, stderr=self.slave,
+            env={**os.environ, "TERM": "xterm-256color"},
+        )
+        self.transcript = bytearray()
+        self.answered = 0
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.screen.resize(cols, rows)
+
+    def contains(self, tokens):
+        screen = " ".join(self.screen.text().split()).encode()
+        return bool(self.transcript) and all(
+            token in self.transcript if token.startswith(b"\x1b") else token in screen
+            for token in tokens
+        )
+
+    def wait(self, *tokens):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if self.contains(tokens):
+                return
+            if select.select([self.master], [], [], 0.1)[0]:
+                try:
+                    data = os.read(self.master, 8192)
+                    self.transcript.extend(data)
+                    self.screen.feed(data)
+                    queries = self.transcript.count(b"\x1b[6n")
+                    while self.answered < queries:
+                        os.write(self.master, b"\x1b[1;1R")
+                        self.answered += 1
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+            if self.contains(tokens):
+                return
+        raise AssertionError(f"Missing {tokens!r}; screen:\n{self.screen.text()}\ninput tail: {self.transcript[-3000:]!r}")
+
+    def press(self, key):
+        self.transcript.clear()
+        self.answered = 0
+        os.write(self.master, key)
+
+    def refresh(self):
+        self.press(b"r")
+        self.wait(b"\x1b[2J", b"Snapshot", b"ready")
+
+    def prepare(self, direction):
+        self.press(b"a" if direction == "apply" else b"s")
+        self.wait(b"CONFIRM", b"Apply:" if direction == "apply" else b"Save:",
+                  b"Before", b"After", b"confirm write")
+
+    def __enter__(self):
+        try:
+            self.wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready")
+            return self
+        except BaseException:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            os.close(self.master)
+            os.close(self.slave)
+            raise
+
+    def __exit__(self, *_):
+        try:
+            if self.process.poll() is None:
+                self.press(b"q")
+                self.wait(b"\x1b[?1049l")
+                assert self.process.wait(timeout=5) == 0
+                assert termios.tcgetattr(self.slave) == self.initial
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            os.close(self.master)
+            os.close(self.slave)
+
+
+def test(directory):
+    path = directory / "robot.yaml"
+    source = (f"{TARGET}:\n  ros__parameters:\n"
+              '    gain: 2.0 # keep comment\n    label: "new"\n'
+              '    commands: ["old"]\n').encode()
+    path.write_bytes(source)
+    before = cli("fetch", TARGET)
+    with Terminal(path, TARGET) as term:
+        # Filter/selection does not narrow the whole-file plan.
+        term.press(b"d")
+        term.wait(b"Differences only")
+        term.prepare("apply")
+        term.wait(b"2 parameter(s)", b"gain", b"label")
+        term.press(b"\r")
+        assert cli("fetch", TARGET) == before
+        # Confirmation is disabled when the preview cannot be displayed.
+        term.resize(40, 10)
+        term.wait(b"terminal too small")
+        term.press(b"y")
+        assert cli("fetch", TARGET) == before
+        term.resize(110, 26)
+        term.wait(b"CONFIRM", b"Apply:")
+        term.press(b"n")
+        term.wait(b"Cancelled", b"write")
+        assert path.read_bytes() == source
+
+        # Source changed since the actual frozen preview: do not send.
+        term.prepare("apply")
+        stale = source + b"# external edit\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"no update sent")
+        assert cli("fetch", TARGET) == before
+        assert path.read_bytes() == stale
+        path.write_bytes(source)
+        term.refresh()
+
+        # The ROS state changed after preview: refusal, not a silent replan.
+        term.prepare("apply")
+        external = directory / "external.yaml"
+        external.write_bytes(source.replace(b"gain: 2.0", b"gain: 1.5"))
+        assert "applied 2 parameter(s)" in cli("apply", external, TARGET, "-y")
+        changed = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"no update sent")
+        assert cli("fetch", TARGET) == changed
+        assert path.read_bytes() == source
+        term.refresh()
+
+        # A deliberate y sends exactly one atomic request, file unchanged.
+        term.prepare("apply")
+        term.press(b"yy")
+        term.wait(b"applied 1 parameter(s)", b"verified")
+        applied = cli("fetch", TARGET)
+        assert '"gain"\tdouble\t2.0' in applied and '"label"\tstring\t"new"' in applied
+        assert '"untouched"\tinteger\t42' in applied
+        assert path.read_bytes() == source
+        term.refresh()
+        term.press(b"a")
+        term.wait(b"No changes", b"no write")
+
+        # Save changes only existing scalars and does not touch live values.
+        external.write_bytes(source.replace(b"gain: 2.0", b"gain: 3.0").replace(b'"new"', b'"other"'))
+        assert "applied 2 parameter(s)" in cli("apply", external, TARGET, "-y")
+        live = cli("fetch", TARGET)
+        term.refresh()
+        term.prepare("save")
+        term.wait(b"2 parameter(s)", b"gain", b"label")
+        term.press(b"n")
+        term.wait(b"Cancelled")
+        assert path.read_bytes() == source and cli("fetch", TARGET) == live
+        term.prepare("save")
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed since preview", b"file not saved")
+        assert path.read_bytes() == stale and cli("fetch", TARGET) == live
+        path.write_bytes(source)
+        term.refresh()
+        term.prepare("save")
+        term.press(b"y")
+        term.wait(b"saved 2 parameter(s)")
+        golden = external.read_bytes()
+        assert path.read_bytes() == golden
+        assert cli("fetch", TARGET) == live
+        term.refresh()
+        term.press(b"s")
+        term.wait(b"No changes", b"no write")
+        assert path.read_bytes() == golden
+
+        # Wrong type or a changed array cannot become a save plan.
+        invalid = golden.replace(b'commands: ["old"]', b'commands: ["new"]')
+        path.write_bytes(invalid)
+        term.refresh()
+        term.press(b"s")
+        term.wait(b"changed scalars only", b"file not saved")
+        assert path.read_bytes() == invalid and cli("fetch", TARGET) == live
+
+        # A rejected atomic request is reported rather than retried.
+        rejected = golden.replace(b"gain: 3.0", b"gain: 11.0")
+        path.write_bytes(rejected)
+        term.refresh()
+        term.prepare("apply")
+        term.press(b"y")
+        term.wait(b"atomic update rejected", b"gain too high")
+        assert path.read_bytes() == rejected and cli("fetch", TARGET) == live
+
+    # A timeout is not cancellation or success, and there is no retry.
+    slow = directory / "slow.yaml"
+    slow.write_text(f"{SLOW}:\n  ros__parameters:\n    gain: 2\n")
+    with Terminal(slow, SLOW) as term:
+        term.prepare("apply")
+        term.press(b"y")
+        term.wait(b"Write in progress")
+        term.press(b"q")
+        term.wait(b"write outcome unknown")
+        assert term.process.poll() is None, "in-flight quit falsely cancelled the write"
+        term.press(b"a")  # Must refresh before a new attempt.
+        time.sleep(4)
+        assert '"gain"\tinteger\t2' in cli("fetch", SLOW)
+        assert slow.read_text() == f"{SLOW}:\n  ros__parameters:\n    gain: 2\n"
+    assert sorted(p.name for p in directory.iterdir()) == ["external.yaml", "robot.yaml", "slow.yaml"]
+
+
+if __name__ == "__main__":
+    # Temporary fixture only; domain and network isolated by CI.
+    with tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        log = tempfile.TemporaryFile()
+        fixture = subprocess.Popen([sys.executable, "-u", "/tests/apply_fixture.py"], stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if os.pread(log.fileno(), 65536, 0).find(b"APPLY_FIXTURE_READY") >= 0:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("fixture startup timed out")
+            test(directory)
+            transcript = os.pread(log.fileno(), 65536, 0)
+            assert transcript.count(b"TARGET_SET_ENTERED") == 4, transcript
+            assert transcript.count(b"SLOW_SET_ENTERED") == 1, transcript
+            print("ANBAI_TUI_WRITE_PASS")
+        finally:
+            fixture.kill()
+            fixture.wait()
+            log.close()
