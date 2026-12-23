@@ -8,27 +8,41 @@ type Parameters = BTreeMap<String, ParameterValue>;
 pub(super) fn plan(file: &Parameters, live: &Parameters) -> Result<Vec<Parameter>> {
     let mut changes = Vec::new();
     for (name, original) in file {
-        let value = live.get(name).ok_or_else(|| format!("parameter {name:?} missing on node; file not saved"))?;
+        let value = live
+            .get(name)
+            .ok_or_else(|| format!("parameter {name:?} missing on node; file not saved"))?;
         if original.type_ == 0 || value.type_ != original.type_ {
             return Err(format!("parameter {name:?}: type mismatch; file not saved").into());
         }
         if !same(original, value) {
             if !(1..=4).contains(&value.type_) {
-                return Err(format!("parameter {name:?}: save supports changed scalars only; file not saved").into());
+                return Err(format!(
+                    "parameter {name:?}: save supports changed scalars only; file not saved"
+                )
+                .into());
             }
-            changes.push(Parameter { name: name.clone(), value: value.clone() });
+            changes.push(Parameter {
+                name: name.clone(),
+                value: value.clone(),
+            });
         }
     }
     Ok(changes)
 }
 
-pub(super) fn recheck(file: &Parameters, live: &Parameters, values: &[ParameterValue]) -> Result<()> {
+pub(super) fn recheck(
+    file: &Parameters,
+    live: &Parameters,
+    values: &[ParameterValue],
+) -> Result<()> {
     if file.len() != values.len() {
         return Err("live parameter count changed; file not saved".into());
     }
     for (name, value) in file.keys().zip(values) {
         if !same(live.get(name).ok_or("missing live observation")?, value) {
-            return Err(format!("parameter {name:?} changed during preflight; file not saved").into());
+            return Err(
+                format!("parameter {name:?} changed during preflight; file not saved").into(),
+            );
         }
     }
     Ok(())

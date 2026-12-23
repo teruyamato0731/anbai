@@ -28,7 +28,8 @@ fn owner() -> u32 {
 
 fn directory(path: &Path) -> Result<File> {
     let file = File::from(fs::open(
-        path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     let meta = file.metadata()?;
@@ -40,15 +41,29 @@ fn directory(path: &Path) -> Result<File> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Identity {
-    dev: u64, ino: u64, len: u64, links: u64,
-    mode: u32, uid: u32, gid: u32,
-    modified: (i64, i64), changed: (i64, i64),
+    dev: u64,
+    ino: u64,
+    len: u64,
+    links: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
 }
 impl From<&Metadata> for Identity {
     fn from(m: &Metadata) -> Self {
-        Self { dev: m.dev(), ino: m.ino(), len: m.size(), links: m.nlink(),
-            mode: m.mode(), uid: m.uid(), gid: m.gid(),
-            modified: (m.mtime(), m.mtime_nsec()), changed: (m.ctime(), m.ctime_nsec()) }
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.size(),
+            links: m.nlink(),
+            mode: m.mode(),
+            uid: m.uid(),
+            gid: m.gid(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        }
     }
 }
 
@@ -66,10 +81,15 @@ fn capture_read(path: &Path) -> Result<Snapshot> {
         return Err("YAML source must be a regular file".into());
     }
     let file = File::from(fs::open(
-        path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(),
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
     )?);
     let before = file.metadata()?;
-    Ok(Snapshot { identity: Identity::from(&before), source: read_snapshot(&file, &before)? })
+    Ok(Snapshot {
+        identity: Identity::from(&before),
+        source: read_snapshot(&file, &before)?,
+    })
 }
 
 fn read_snapshot(mut file: &File, before: &Metadata) -> Result<String> {
@@ -80,7 +100,9 @@ fn read_snapshot(mut file: &File, before: &Metadata) -> Result<String> {
         return Err("YAML file too large".into());
     }
     let mut data = Vec::new();
-    (&mut file).take((MAX_BYTES + 1) as u64).read_to_end(&mut data)?;
+    (&mut file)
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut data)?;
     if data.len() > MAX_BYTES {
         return Err("YAML file too large".into());
     }
@@ -108,11 +130,19 @@ pub(super) struct ReadSource {
 }
 impl ReadSource {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        Ok(Self { path: path.to_owned(), original: capture_read(path)? })
+        Ok(Self {
+            path: path.to_owned(),
+            original: capture_read(path)?,
+        })
     }
-    pub(super) fn text(&self) -> &str { &self.original.source }
+    pub(super) fn text(&self) -> &str {
+        &self.original.source
+    }
     pub(super) fn recheck(&self) -> Result<()> {
-        if capture_read(&self.path).map_err(|e| format!("YAML source unavailable during preflight: {e}; no update sent"))? != self.original {
+        if capture_read(&self.path)
+            .map_err(|e| format!("YAML source unavailable during preflight: {e}; no update sent"))?
+            != self.original
+        {
             return Err("YAML source changed since preview; no update sent".into());
         }
         Ok(())
@@ -121,15 +151,22 @@ impl ReadSource {
 
 fn capture(parent: &File, name: &OsStr) -> Result<Snapshot> {
     let file = File::from(fs::openat(
-        parent, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     let before = file.metadata()?;
-    if !before.is_file() || before.nlink() != 1 || before.uid() != owner()
-        || before.mode() & 0o7000 != 0 || before.mode() & 0o200 == 0
+    if !before.is_file()
+        || before.nlink() != 1
+        || before.uid() != owner()
+        || before.mode() & 0o7000 != 0
+        || before.mode() & 0o200 == 0
         || before.len() > MAX_BYTES as u64
     {
-        return Err("save requires a writable owned regular file with one link and ordinary mode".into());
+        return Err(
+            "save requires a writable owned regular file with one link and ordinary mode".into(),
+        );
     }
     no_xattrs(&file)?;
     let source = read_snapshot(&file, &before)?;
@@ -145,14 +182,27 @@ pub(super) struct Source {
 }
 impl Source {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let name = path.file_name().ok_or("save requires a file name")?.to_owned();
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or("save requires a file name")?
+            .to_owned();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let directory_path = parent.to_owned();
         let directory = directory(&directory_path)?;
         let original = capture(&directory, &name)?;
-        Ok(Self { directory, directory_path, name, original })
+        Ok(Self {
+            directory,
+            directory_path,
+            name,
+            original,
+        })
     }
-    pub(super) fn text(&self) -> &str { &self.original.source }
+    pub(super) fn text(&self) -> &str {
+        &self.original.source
+    }
 
     fn recheck(&self) -> Result<()> {
         let current = directory(&self.directory_path)?;
@@ -167,18 +217,30 @@ impl Source {
     }
 
     pub(super) fn commit(&self, candidate: &str) -> Result<()> {
-        if candidate == self.text() { return Ok(()); }
-        if candidate.len() > MAX_BYTES { return Err("candidate too large".into()); }
+        if candidate == self.text() {
+            return Ok(());
+        }
+        if candidate.len() > MAX_BYTES {
+            return Err("candidate too large".into());
+        }
         self.recheck()?;
-        let name = format!(".anbai-{}-{}.tmp", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
+        let name = format!(
+            ".anbai-{}-{}.tmp",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
         let parent = &self.directory;
         let mut file = File::from(fs::openat(
-            parent, name.as_str(),
+            parent,
+            name.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
-        let mut temporary = Temporary { directory: &self.directory, name, replaced: false };
+        let mut temporary = Temporary {
+            directory: &self.directory,
+            name,
+            replaced: false,
+        };
         let original = &self.original.identity;
         let meta = file.metadata()?;
         if meta.uid() != original.uid || meta.gid() != original.gid {
@@ -192,9 +254,18 @@ impl Source {
         self.recheck()?;
         // This is an atomic replacement, NOT a compare-and-swap. An independent
         // writer can still race after the recheck.
-        fs::renameat(parent, temporary.name.as_str(), parent, self.name.as_os_str())?;
+        fs::renameat(
+            parent,
+            temporary.name.as_str(),
+            parent,
+            self.name.as_os_str(),
+        )?;
         temporary.replaced = true;
-        self.directory.sync_all().map_err(|e| format!("YAML replacement visible but durability unknown: {e}; do not retry automatically"))?;
+        self.directory.sync_all().map_err(|e| {
+            format!(
+                "YAML replacement visible but durability unknown: {e}; do not retry automatically"
+            )
+        })?;
         Ok(())
     }
 }
@@ -220,11 +291,19 @@ mod tests {
     #[test]
     fn refuses_snapshot_when_open_file_metadata_changes() {
         let path = std::env::temp_dir().join(format!(
-            "anbai-read-test-{}-{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+            "anbai-read-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
         ));
-        let file = std::fs::OpenOptions::new().read(true).write(true)
-            .create_new(true).open(&path).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
         // Keep just the descriptor: no persistent test file is needed.
         std::fs::remove_file(path).unwrap();
         file.set_len(1).unwrap();
