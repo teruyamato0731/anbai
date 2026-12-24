@@ -395,12 +395,11 @@ impl App {
         .areas(area);
         let filter = if self.differences_only { "Diff" } else { "All" };
         frame.render_widget(
-            Paragraph::new(format!("anbai | {filter} | {target}"))
-                .style(
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
+            Paragraph::new(format!("anbai | {filter} | {target}")).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             title,
         );
         let state_color = if self.busy.is_some() {
@@ -427,8 +426,12 @@ impl App {
                 };
                 let mut cells = vec![
                     Cell::from(entry.name.escape_debug().to_string()),
-                    Cell::from(if narrow { short_status } else { entry.status.label() })
-                        .style(status_style(entry.status)),
+                    Cell::from(if narrow {
+                        short_status
+                    } else {
+                        entry.status.label()
+                    })
+                    .style(status_style(entry.status)),
                 ];
                 if !narrow {
                     cells.push(Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)));
