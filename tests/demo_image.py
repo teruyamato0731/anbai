@@ -128,7 +128,7 @@ def demo(direction):
         os.write(master, b"1")
         wait(b"[1] Files", b"robot.yaml", b"sensors.yaml", b"Enter: select")
         os.write(master, b"k\r")
-        wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"Enter: select")
+        wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"gain", b"1.25", b"Enter: select")
         os.write(master, b"\r")
         wait(b"gain", b"1.25", b"a: apply")
         os.write(master, b"a" if direction == "apply" else b"s")

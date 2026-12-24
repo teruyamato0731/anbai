@@ -258,6 +258,21 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
     ]);
+    // On the smallest screens, keep navigation, quit and help available.
+    if !wide {
+        if navigation {
+            items = vec![
+                ("a: apply", direction_style(Direction::Apply)),
+                ("s: save", direction_style(Direction::Save)),
+                ("1/2/3", Style::default()),
+                ("Tab", Style::default()),
+                ("q", Style::default()),
+                ("?", Style::default()),
+            ];
+        } else {
+            items.truncate(6);
+        }
+    }
     let mut spans = Vec::new();
     let mut used = 0;
     for (index, &(label, style)) in items.iter().enumerate() {
