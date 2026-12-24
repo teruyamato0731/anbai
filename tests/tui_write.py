@@ -238,6 +238,7 @@ def test(directory):
         term.prepare("apply")
         term.press(b"yy")
         term.wait(b"applied 1 parameter(s)", b"verified")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         applied = cli("fetch", TARGET)
         assert '"gain"\tdouble\t2.0' in applied and '"label"\tstring\t"new"' in applied
         assert '"untouched"\tinteger\t42' in applied
@@ -267,6 +268,7 @@ def test(directory):
         term.prepare("save")
         term.press(b"y")
         term.wait(b"saved 2 parameter(s)")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         golden = external.read_bytes()
         assert path.read_bytes() == golden
         assert cli("fetch", TARGET) == live
