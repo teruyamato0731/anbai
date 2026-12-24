@@ -35,8 +35,7 @@ jobs:
         with:
           image: ${{ env.DEMO_IMAGE }}
   publish:
-    # Publish tested preview images only from the public repository's main branch.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -49,13 +48,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify that the existing demo package is public
-        run: |
-          set -euo pipefail
-          config=$(mktemp -d)
-          trap 'rm -rf -- "$config"' EXIT
-          # The package has independent visibility; never change it from CI.
-          docker --config "$config" manifest inspect "$DEMO_IMAGE:main-lyrical" >/dev/null
       - name: Build and verify the disposable demo image
         id: demo
         uses: ./.github/actions/build-demo
@@ -76,14 +68,4 @@ jobs:
           # local image ID as anbai-demo:ci.
           while IFS= read -r tag; do
             docker push "$tag"
-          done <<< "$TAGS"
-      - name: Verify anonymous access to the published tags
-        env:
-          TAGS: ${{ steps.demo.outputs.tags }}
-        run: |
-          set -euo pipefail
-          config=$(mktemp -d)
-          trap 'rm -rf -- "$config"' EXIT
-          while IFS= read -r tag; do
-            docker --config "$config" manifest inspect "$tag" >/dev/null
           done <<< "$TAGS"

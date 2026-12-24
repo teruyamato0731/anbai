@@ -3,8 +3,7 @@
 Try anbai with ROS 2 Lyrical and a disposable parameter node, without
 installing ROS 2 or Rust on your host.
 
-Run the [public demo image](https://github.com/teruyamato0731/anbai/pkgs/container/anbai-demo)
-(an anonymous pull; no GitHub login required):
+Run the [demo image](https://github.com/teruyamato0731/anbai/pkgs/container/anbai-demo):
 
 ```sh
 docker run --rm -it --network none --pull always ghcr.io/teruyamato0731/anbai-demo:main-lyrical
@@ -43,7 +42,7 @@ value. Apply/save are expected to reject the invalid plan in that scenario.
 For an existing image, append `/usr/local/bin/anbai-demo statuses` to the Docker
 run command.
 
-The local image is separate from the registry image. No merge, push, or registry login is needed.
+The local image is separate from the registry image. No merge or push is needed.
 
 The build uses Docker BuildKit cache mounts for downloaded Cargo crates and
 compiled dependencies. Editing application source normally rebuilds anbai
