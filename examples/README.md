@@ -44,6 +44,10 @@ cp examples/robot.yaml "$work/robot.yaml"
 5. Quit, stop the demo node with Ctrl-C, and remove the temporary directory
    when finished, if desired.
 
+To inspect all comparison statuses, copy `examples/robot-statuses.yaml` instead
+of `examples/robot.yaml`. It intentionally contains an undeclared parameter and
+a type mismatch; apply and save must refuse the plan.
+
 Anbai never writes on launch, filter, navigation, or refresh. Unknown or
 rejected writes need inspection, not automatic retry. Do not apply/save to
 a real robot until you understand and can safely evaluate the changes.
