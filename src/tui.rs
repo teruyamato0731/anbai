@@ -386,9 +386,9 @@ impl App {
         {
             return Action::Quit;
         }
-        if matches!(self.busy, Some(Job::Prepare(_) | Job::RefreshAfterWrite)) {
-            // These transitions have their own screen; do not mutate the
-            // hidden comparison or accept a queued confirmation.
+        if self.busy.is_some() {
+            // While reading, keep the current comparison and its selection
+            // stable. Only quit is available; confirmation requires a preview.
             return Action::None;
         }
         if let Some(preview) = &mut self.preview {
@@ -465,10 +465,11 @@ impl App {
             frame.render_widget(Paragraph::new("r: refresh | q: quit"), footer);
             return;
         }
-        // Keep the table anchored at the top. Only allocate space for status
-        // when there's useful transient information or a stale snapshot.
-        let show_status =
-            self.busy.is_some() || self.notice.is_some() || !self.has_snapshot || self.must_refresh;
+        // Reading replaces only the footer; do not resize the table to show
+        // an intermediate loading message.
+        let show_status = self.notice.is_some()
+            || self.error.is_some()
+            || (self.busy.is_none() && (!self.has_snapshot || self.must_refresh));
         let status_height = if !show_status {
             0
         } else if area.height >= 10 && self.error.is_some() {
@@ -590,8 +591,20 @@ impl App {
             );
             frame.render_widget(Paragraph::new(message), message_area);
         }
-        let controls = if self.busy.is_some() {
-            Line::raw("Reading; wait | q: quit")
+        let controls = if let Some(job) = self.busy {
+            let label = match job {
+                Job::Refresh if area.width >= 56 && self.has_snapshot => {
+                    "Refreshing (previous snapshot shown)"
+                }
+                Job::Refresh => "Refreshing...",
+                Job::Prepare(Direction::Apply) => "Preparing apply...",
+                Job::Prepare(Direction::Save) => "Preparing save...",
+                Job::Execute | Job::RefreshAfterWrite => unreachable!(),
+            };
+            Line::from(vec![
+                Span::styled(label, Style::default().fg(Color::Yellow)),
+                Span::raw(" | q: quit"),
+            ])
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | q: quit")
         } else {
@@ -607,9 +620,9 @@ impl App {
             frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
             return;
         }
-        // Keep the sync workflow on one screen until the final comparison
-        // is ready. In particular, never flash pre-write rows after success.
-        if let Some(job @ (Job::Prepare(_) | Job::Execute | Job::RefreshAfterWrite)) = self.busy {
+        // Only a confirmed write hides the comparison until a fresh snapshot
+        // is ready. Read-only preparation leaves the comparison visible.
+        if let Some(job @ (Job::Execute | Job::RefreshAfterWrite)) = self.busy {
             let short = area.height < 8;
             let [title, body, footer] = Layout::vertical([
                 Constraint::Length(1),
@@ -618,26 +631,21 @@ impl App {
             ])
             .areas(area);
             let (heading, style, hint) = match job {
-                Job::Prepare(direction) => (
-                    format!("PREPARE: {}", direction.label()),
-                    action_style(),
-                    "Reading a fresh plan; no write | q: quit",
-                ),
                 Job::Execute => (
-                    "SYNC IN PROGRESS".into(),
+                    "SYNC IN PROGRESS",
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD),
                     "Wait for the result; cannot cancel",
                 ),
                 Job::RefreshAfterWrite => (
-                    "SYNC COMPLETE".into(),
+                    "SYNC COMPLETE",
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),
                     "Reading updated values | q: quit",
                 ),
-                Job::Refresh => unreachable!(),
+                Job::Refresh | Job::Prepare(_) => unreachable!(),
             };
             frame.render_widget(Paragraph::new(heading).style(style), title);
             let message = Paragraph::new(self.state_label()).wrap(Wrap { trim: false });
@@ -1028,15 +1036,42 @@ mod tests {
         let mut app = App::new();
         app.finish_refresh(Ok(vec![entry("old_gain", Status::Different)]));
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        for direction in [Direction::Apply, Direction::Save] {
-            app.busy = Some(Job::Prepare(direction));
-            let screen = display(&mut app, 100, 24);
-            assert!(screen.contains("PREPARE:"));
-            assert!(screen.contains("Preparing"));
-            assert!(!screen.contains("old_gain"));
-            assert!(!app.can_confirm);
-            assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
-            assert!(app.handle(key(KeyCode::Char('q'))) == Action::Quit);
+        for (direction, label) in [
+            (Direction::Apply, "Preparing apply..."),
+            (Direction::Save, "Preparing save..."),
+        ] {
+            for (width, height) in [(100, 24), (32, 5)] {
+                app.busy = None;
+                let before = display(&mut app, width, height);
+                app.busy = Some(Job::Prepare(direction));
+                let during = display(&mut app, width, height);
+                assert_eq!(
+                    before
+                        .lines()
+                        .take(usize::from(height - 1))
+                        .collect::<Vec<_>>(),
+                    during
+                        .lines()
+                        .take(usize::from(height - 1))
+                        .collect::<Vec<_>>()
+                );
+                let footer = during.lines().last().unwrap();
+                assert!(footer.contains(label), "{during}");
+                assert!(footer.contains("q: quit"), "{during}");
+                assert!(!footer.contains("a: apply"));
+                assert!(!app.can_confirm);
+                for code in [
+                    KeyCode::Char('y'),
+                    KeyCode::Char('a'),
+                    KeyCode::Char('s'),
+                    KeyCode::Char('r'),
+                    KeyCode::Char('d'),
+                    KeyCode::Down,
+                ] {
+                    assert!(app.handle(key(code)) == Action::None);
+                }
+                assert!(app.handle(key(KeyCode::Char('q'))) == Action::Quit);
+            }
         }
         app.busy = Some(Job::Execute);
         let screen = display(&mut app, 100, 24);
@@ -1154,10 +1189,15 @@ mod tests {
         assert!(!screen.contains("Live: "));
         assert!(!minimal.contains("Snapshot ready"));
         assert!(display(&mut app, 32, 4).contains("terminal too small"));
+        let before_refresh = display(&mut app, 32, 5);
         app.begin_refresh();
         let busy = display(&mut app, 32, 5);
+        assert_eq!(
+            before_refresh.lines().take(4).collect::<Vec<_>>(),
+            busy.lines().take(4).collect::<Vec<_>>()
+        );
         assert!(busy.contains("Refreshing"));
-        assert!(busy.contains("Reading; wait"));
+        assert!(busy.contains("q: quit"));
         assert!(!app.can_confirm);
     }
 }
