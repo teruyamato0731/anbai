@@ -1492,10 +1492,7 @@ mod tests {
         assert!(minimal.contains("double"));
         assert!(minimal.contains("a: apply"));
         assert!(!minimal.contains("anbai |"));
-        assert!(
-            minimal.lines().last().unwrap().contains("q ?"),
-            "{minimal}"
-        );
+        assert!(minimal.lines().last().unwrap().contains("q ?"), "{minimal}");
         assert!(
             minimal.lines().last().unwrap().contains("d: All"),
             "{minimal}"
