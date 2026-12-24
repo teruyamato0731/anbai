@@ -56,7 +56,7 @@ def demo(direction):
         wait(b"All parameters", b"a: apply", b"s: save", b"gain", b"label")
         wait(b"retry_count")
         row = next(row.split() for row in screen.text().splitlines() if "retry_count" in row)
-        assert row[row.index("retry_count") + 1] in ("same", "="), row
+        assert row.index("retry_count") > 0 and row[row.index("retry_count") - 1] == "=", row
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
              b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")

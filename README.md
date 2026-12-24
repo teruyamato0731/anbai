@@ -197,7 +197,8 @@ The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
 arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
-are shown together with a status marker: `=` same, `*` different, `!` type
+are shown together with a status marker before the parameter name: `=` same,
+`*` different, `!` type
 mismatch, `↑` file only, `↓` live only. A refresh runs off the terminal
 thread, and retains the previous snapshot while reading or on failure, explicitly
 marked stale. Preparing a sync keeps the comparison visible and replaces the

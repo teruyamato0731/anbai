@@ -82,7 +82,7 @@ fn status_marker(status: Status) -> (&'static str, Style) {
         Status::FileOnly => ("↑", FILE_COLOR),
         Status::LiveOnly => ("↓", LIVE_COLOR),
     };
-    (symbol, Style::default().fg(color))
+    (symbol, Style::default().fg(color).add_modifier(Modifier::BOLD))
 }
 
 fn quit_key(key: KeyEvent) -> bool {
@@ -555,8 +555,8 @@ impl App {
             .map(|entry| {
                 let (symbol, style) = status_marker(entry.status);
                 Row::new([
-                    Cell::from(entry.name.escape_debug().to_string()),
                     Cell::from(symbol).style(style),
+                    Cell::from(entry.name.escape_debug().to_string()),
                     Cell::from(if narrow {
                         compact_types(entry)
                     } else {
@@ -569,10 +569,10 @@ impl App {
             .collect();
         let (headers, widths) = if narrow {
             (
-                ["Parameter", "S", "Type", "File", "Live"],
+                ["S", "Parameter", "Type", "File", "Live"],
                 [
-                    Constraint::Fill(3),
                     Constraint::Length(1),
+                    Constraint::Fill(3),
                     Constraint::Length(6),
                     Constraint::Fill(1),
                     Constraint::Fill(1),
@@ -580,10 +580,10 @@ impl App {
             )
         } else {
             (
-                ["Parameter", "S", "Type", "File YAML", "Live ROS"],
+                ["S", "Parameter", "Type", "File YAML", "Live ROS"],
                 [
-                    Constraint::Fill(3),
                     Constraint::Length(1),
+                    Constraint::Fill(3),
                     Constraint::Fill(2),
                     Constraint::Fill(2),
                     Constraint::Fill(2),
@@ -1347,13 +1347,8 @@ mod tests {
             ("use_sim_time", "↓"),
         ] {
             let row = screen.lines().find(|line| line.contains(name)).unwrap();
-            assert!(
-                row.split_whitespace()
-                    .skip_while(|word| *word != name)
-                    .nth(1)
-                    == Some(marker),
-                "{row}"
-            );
+            let words: Vec<_> = row.split_whitespace().collect();
+            assert!(words.windows(2).any(|pair| pair == [marker, name]), "{row}");
         }
         app.toggle_filter();
         assert!(!display(&mut app, 100, 24).contains("enabled"));
