@@ -83,7 +83,7 @@ assert values["label"] == ("string", '"012"'), values
 assert values["commands"] == ("string_array", '["yes", "1.25"]'), values
 assert values["untouched"] == ("integer", "42"), values
 PY
-/anbai apply "$tmp/good.yaml" /apply_test/target --yes | grep -Fxq 'no changes; no request sent'
+/anbai apply "$tmp/good.yaml" /apply_test/target --yes | grep -Fx 'no changes; no request sent' >/dev/null
 [[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 2 ]]
 cmp "$tmp/good.yaml" "$tmp/original"
 
@@ -91,9 +91,9 @@ cmp "$tmp/good.yaml" "$tmp/original"
 sed 's/gain: 2.5/gain: 3.5/' "$tmp/good.yaml" >"$tmp/interactive.yaml"
 interactive_apply "$tmp/interactive.yaml" yes 0
 [[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 3 ]]
-/anbai fetch /apply_test/target | grep -Fxq $'"gain"\tdouble\t3.5'
+/anbai fetch /apply_test/target | grep -Fx $'"gain"\tdouble\t3.5' >/dev/null
 # No differences: the default works without a terminal or --yes.
-/anbai apply "$tmp/interactive.yaml" /apply_test/target | grep -Fxq 'no changes; no request sent'
+/anbai apply "$tmp/interactive.yaml" /apply_test/target | grep -Fx 'no changes; no request sent' >/dev/null
 [[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 3 ]]
 
 printf '%s\n' '/apply_test/slow:' '  ros__parameters:' '    gain: 2' >"$tmp/slow.yaml"
@@ -104,15 +104,15 @@ for _ in {1..50}; do
 done
 grep -Fxq SLOW_SET_FINISHED "$tmp/fixture.log"
 [[ $(grep -c SLOW_SET_ENTERED "$tmp/fixture.log") == 1 ]]
-/anbai fetch /apply_test/slow | grep -Fxq $'"gain"\tinteger\t2'
+/anbai fetch /apply_test/slow | grep -Fx $'"gain"\tinteger\t2' >/dev/null
 
 printf '%s\n' '/apply_test/mismatch:' '  ros__parameters:' '    gain: 2' >"$tmp/mismatch.yaml"
 refuse "$tmp/mismatch.yaml" /apply_test/mismatch 'atomic update accepted, but readback verification failed'
 [[ $(grep -c MISMATCH_SET_ENTERED "$tmp/fixture.log") == 1 ]]
-/anbai fetch /apply_test/mismatch | grep -Fxq $'"gain"\tinteger\t1'
+/anbai fetch /apply_test/mismatch | grep -Fx $'"gain"\tinteger\t1' >/dev/null
 printf '%s\n' '/apply_test/race:' '  ros__parameters:' '    gain: 2' >"$tmp/race.yaml"
 refuse "$tmp/race.yaml" /apply_test/race 'changed during preflight; no update sent'
 grep -Fxq PREFLIGHT_VALUE_CHANGED "$tmp/fixture.log"
 ! grep -q RACE_SET_ENTERED "$tmp/fixture.log"
-/anbai fetch /apply_test/race | grep -Fxq $'"gain"\tinteger\t3'
+/anbai fetch /apply_test/race | grep -Fx $'"gain"\tinteger\t3' >/dev/null
 echo ANBAI_APPLY_SMOKE_PASS

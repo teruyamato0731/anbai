@@ -10,7 +10,7 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-/anbai --help | grep -q 'Usage:'
+/anbai --help | grep 'Usage:' >/dev/null
 status=0
 /anbai fetch relative >"$tmp/invalid.out" 2>"$tmp/invalid.err" || status=$?
 [[ $status == 2 && ! -s $tmp/invalid.out ]]
