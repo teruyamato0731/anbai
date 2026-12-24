@@ -250,7 +250,7 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
     let items = if wide {
         &items[..]
     } else {
-        &items[..items.len() - 2]
+        &items[..items.len() - 3]
     };
     let mut spans = Vec::new();
     let mut used = 0;
@@ -1394,6 +1394,7 @@ mod tests {
             KeyCode::Char('y'),
             KeyCode::Char('n'),
             KeyCode::Char('d'),
+            KeyCode::Char('e'),
         ] {
             assert!(app.handle(key(code)) == Action::None);
         }
@@ -1443,6 +1444,7 @@ mod tests {
         let mut app = App::new();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
+        assert!(app.handle(key(KeyCode::Char('e'))) == Action::Edit);
         app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
         assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
@@ -1452,6 +1454,7 @@ mod tests {
         assert!(app.handle(key(KeyCode::Esc)) == Action::None);
         assert!(app.panel.is_none());
         app.busy = Some(Job::Execute);
+        assert!(app.handle(key(KeyCode::Char('e'))) == Action::None);
         assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
         app.finish_execute(Err("write outcome unknown".into()));
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
