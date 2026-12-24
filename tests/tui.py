@@ -72,8 +72,15 @@ def tui(path, quit_key, refresh=False):
     try:
         wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
                  b"1.0", b"1.25", b"! count", "↑ file_extra".encode(), "↓ label".encode(), b"* gain")
+        press(b"\r")
+        wait_for(b"Parameter details", b"bits", b"File YAML (absent)",
+                 b"Live ROS (bool_array)", b"[true, false]")
+        press(b"asrynd")
+        wait_for(b"Parameter details", b"Live ROS (bool_array)")
+        press(b"\r")
+        wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
-        wait_for(b"Keyboard help", b"Apply: File -> Live", b"Live only")
+        wait_for(b"Keyboard help", b"Apply: File -> Live", b"Parameter details", b"Live only")
         press(b"asr\r")
         wait_for(b"Keyboard help", b"Live only")
         press(b"?")

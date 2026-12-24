@@ -196,7 +196,12 @@ multi-file or nonlocal filesystem guarantee is provided.
 The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
-arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. Press `?` for a
+arrow keys or `j`/`k` to select, `Enter` to inspect the selected parameter,
+and `q` or Ctrl-C to quit. Parameter details show the name, status, both types
+and values, including absent and not-set values separately. Scroll with `j`/`k`
+or the arrow keys, and close with `Enter` or Esc. This is a read-only view of
+the current snapshot; it cannot start writes or refresh. Very large names or
+values are marked as truncated beyond 32 KiB per item. Press `?` for a
 read-only keyboard and status-symbol guide; scroll with `j`/`k` or the arrow
 keys and close with `?` or Esc. The guide cannot initiate writes. File and live values
 are shown together with a status marker before the parameter name: `=` same,

@@ -27,6 +27,13 @@ if __name__ == "__main__":
             path.write_bytes(original)
             all_rows = command("/anbai", "compare", path, TARGET)
             assert '"retry_count"\tsame\tinteger:3\tinteger:3' in all_rows
+            description = ("Velocity feedforward calibration measured across the full operating range; "
+                           "verify the final calibration checkpoint before applying new gains.")
+            samples = list(range(1001, 1017))
+            assert (f'"calibration.velocity_feedforward.reference_description"\tsame\t'
+                    f'string:"{description}"\tstring:"{description}"') in all_rows
+            assert (f'"calibration.velocity_samples"\tsame\t'
+                    f'integer_array:{samples}\tinteger_array:{samples}') in all_rows
             comparison = command("/anbai", "compare", path, TARGET, "--differences-only")
             assert comparison.count("\tdifferent\t") == 3
             assert "applied 3 parameter(s)" in command("/anbai", "apply", path, TARGET, "-y")
