@@ -387,10 +387,8 @@ impl App {
         let narrow = area.width < 48;
         // A ready comparison needs no permanent title or status row.
         // Keep transient write results and stale/read states visible.
-        let show_status = self.busy.is_some()
-            || self.notice.is_some()
-            || !self.has_snapshot
-            || self.must_refresh;
+        let show_status =
+            self.busy.is_some() || self.notice.is_some() || !self.has_snapshot || self.must_refresh;
         let show_details = narrow && (!show_status || area.height > MIN_HEIGHT);
         let [status, table_area, details, footer] = Layout::vertical([
             Constraint::Length(if show_status { 1 } else { 0 }),
