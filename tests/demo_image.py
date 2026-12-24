@@ -58,11 +58,11 @@ def demo(direction):
         wait(b"retry_count")
         if direction == "apply":
             os.write(master, b"2")
-            wait(b"[2] Nodes", b"Enter: select")
+            wait("[2]─Nodes".encode(), b"Space: select")
             os.write(master, b"as")
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 6, 40, 0, 0))
             screen.resize(40, 6)
-            wait(b"[2] Nodes", b"Enter: select")
+            wait("[2]─Nodes".encode(), b"Space: select")
             assert "CONFIRM" not in screen.text(), screen.text()
             os.write(master, b"3")
             wait(b"/anbai_demo/controller", b"a: apply", b"s: save")
@@ -94,13 +94,21 @@ def demo(direction):
         # and return to the controller without carrying its snapshot or plan.
         if direction == "apply":
             os.write(master, b"2")
-            wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"Enter: select")
-            os.write(master, b"j\r")
+            wait("[2]─Nodes".encode(), b"/anbai_demo/controller", b"/anbai_demo/drive", b"Space: select")
+            # Mouse click highlights the sibling node without changing the target.
+            row = next(i for i, line in enumerate(screen.text().splitlines())
+                       if "/anbai_demo/drive" in line)
+            column = screen.text().splitlines()[row].index("/anbai_demo/drive")
+            # xterm SGR mouse protocol uses one-based coordinates.
+            os.write(master, f"\x1b[<0;{column + 1};{row + 1}M".encode())
+            wait(b"> /anbai_demo/drive", b"gain", b"Space: select")
+            assert "wheel_radius" not in screen.text(), screen.text()
+            os.write(master, b" ")
             wait(b"All parameters", b"wheel_radius", b"0.08", b"0.09", b"a: apply")
             assert "gain" not in screen.text(), screen.text()
             # Leave the node panel after moving its cursor; stay on drive.
             os.write(master, b"2")
-            wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"Enter: select")
+            wait("[2]─Nodes".encode(), b"/anbai_demo/controller", b"/anbai_demo/drive", b"Space: select")
             os.write(master, b"k")
             os.write(master, b"\x1b")
             wait(b"All parameters", b"wheel_radius", b"a: apply")
@@ -110,14 +118,14 @@ def demo(direction):
             wait(b"applied 1 parameter(s)")
             wait(b"a: apply", b"s: save")
             os.write(master, b"2")
-            wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"Enter: select")
-            os.write(master, b"k\r")
+            wait("[2]─Nodes".encode(), b"/anbai_demo/controller", b"/anbai_demo/drive", b"Space: select")
+            os.write(master, b"k ")
             wait(b"All parameters", b"gain", b"1.25", b"a: apply")
             assert "wheel_radius" not in screen.text(), screen.text()
         # Both write directions must be scoped to the explicitly selected file/node.
         os.write(master, b"1")
-        wait(b"[1] Files", b"robot.yaml", b"sensors.yaml", b"Enter: select")
-        os.write(master, b"j\r")
+        wait("[1]─Files".encode(), b"robot.yaml", b"sensors.yaml", b"Space: select")
+        os.write(master, b"j ")
         wait(b"scan_rate", b"8.0", b"10.0", b"a: apply")
         assert "gain" not in screen.text(), screen.text()
         os.write(master, b"a" if direction == "apply" else b"s")
@@ -126,10 +134,10 @@ def demo(direction):
         wait(b"applied 1 parameter(s)" if direction == "apply" else b"saved 1 parameter(s)")
         wait(b"a: apply", b"s: save")
         os.write(master, b"1")
-        wait(b"[1] Files", b"robot.yaml", b"sensors.yaml", b"Enter: select")
-        os.write(master, b"k\r")
-        wait(b"[2] Nodes", b"/anbai_demo/controller", b"/anbai_demo/drive", b"gain", b"1.25", b"Enter: select")
-        os.write(master, b"\r")
+        wait("[1]─Files".encode(), b"robot.yaml", b"sensors.yaml", b"Space: select")
+        os.write(master, b"k ")
+        wait("[2]─Nodes".encode(), b"/anbai_demo/controller", b"/anbai_demo/drive", b"gain", b"1.25", b"Space: select")
+        os.write(master, b" ")
         wait(b"gain", b"1.25", b"a: apply")
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
@@ -142,6 +150,7 @@ def demo(direction):
         # Read the rest of the terminal output after exit.
         pump()
         assert termios.tcgetattr(slave) == initial
+        assert b"\x1b[?1006h" in transcript and b"\x1b[?1006l" in transcript
         final = bytes(transcript).split(b"=== Final demo YAML (disposable) ===", 1)[1]
         assert b"# example gain" in final
         assert b"retry_count: 3 # same as live" in final

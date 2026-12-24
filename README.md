@@ -202,7 +202,9 @@ as `compare`. It requires an interactive terminal. The first read starts
 automatically. Use `1` (files), `2` (nodes), and `3` (parameters) to focus panels;
 `Tab` / Shift-Tab cycle available panels. With a small viewport, only the focused
 panel is shown; a single file with a single node keeps the parameter-only layout.
-Move the cursor with arrows or j/k, then Enter to select a file or node.
+Move the cursor with arrows or j/k, then Space (or Enter) to select a file or node.
+A mouse click focuses and highlights a row; the wheel moves the cursor or scrolls
+a read-only panel. Clicks do not change the active file/node or confirm a write.
 With multiple files, the selected file and exact YAML node form one target;
 files are not merged and a repeated node name in different files remains a
 separate target. Optional `--node` selects the initial node in the first file.

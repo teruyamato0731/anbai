@@ -6,14 +6,18 @@ use crate::{
     comparison_snapshot, preview,
     write::{Direction, Plan},
 };
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
     widgets::{
-        Block, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
+        Block, BorderType, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table,
+        TableState, Wrap,
     },
 };
 use std::{
@@ -329,6 +333,7 @@ struct App {
     can_confirm: bool,
     show_target: bool,
     parameter_focus: bool,
+    parameter_rows: Rect,
 }
 
 impl App {
@@ -347,6 +352,7 @@ impl App {
             can_confirm: false,
             show_target: false,
             parameter_focus: true,
+            parameter_rows: Rect::default(),
         }
     }
 
@@ -601,9 +607,18 @@ impl App {
         Action::None
     }
 
-    fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path, area: Rect) {
+    fn render_comparison(
+        &mut self,
+        frame: &mut Frame,
+        target: &str,
+        path: &Path,
+        area: Rect,
+        external_footer: Option<Rect>,
+    ) {
+        self.parameter_rows = Rect::default();
         let narrow = area.width < 48;
-        let area = if self.show_target && (narrow || area.height < 10) {
+        let bordered = !narrow && (area.height >= 10 || external_footer.is_some());
+        let area = if self.show_target && !bordered {
             let [node, rest] =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
             frame.render_widget(
@@ -622,8 +637,10 @@ impl App {
             area
         };
         if self.error.is_some() && (narrow || area.height < 8) {
-            let [body, footer] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+            let [body, footer] = match external_footer {
+                Some(footer) => [area, footer],
+                None => Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area),
+            };
             frame.render_widget(
                 Paragraph::new(self.state_label())
                     .style(Style::default().fg(Color::Red))
@@ -651,9 +668,10 @@ impl App {
         let [table_area, status, footer] = Layout::vertical([
             Constraint::Min(2),
             Constraint::Length(status_height),
-            Constraint::Length(1),
+            Constraint::Length(u16::from(external_footer.is_none())),
         ])
         .areas(area);
+        let footer = external_footer.unwrap_or(footer);
         if show_status {
             let color = if self.error.is_some() {
                 Color::Red
@@ -734,7 +752,8 @@ impl App {
                 Style::default()
             })
             .highlight_symbol(if self.parameter_focus { "> " } else { "  " });
-        if !narrow && area.height >= 10 {
+        let mut rows_area = table_area;
+        if bordered {
             let filter = if self.differences_only {
                 "Differences only"
             } else {
@@ -742,10 +761,11 @@ impl App {
             };
             let selected = self.selection.selected().map_or(0, |index| index + 1);
             let block = Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title_top(padded_title(Line::from(Span::styled(
                     format!(
                         "{}{filter} ({}) | {target} <-> {path:?}",
-                        if self.show_target { "[3] " } else { "" },
+                        if self.show_target { "[3]─" } else { "" },
                         entries.len()
                     ),
                     if self.parameter_focus {
@@ -762,8 +782,17 @@ impl App {
                 } else {
                     Style::default()
                 });
+            rows_area = block.inner(table_area);
             table = table.block(block);
         }
+        // Account for the header and the table's viewport; mouse clicks may
+        // select rows but never confirm a write.
+        self.parameter_rows = Rect::new(
+            rows_area.x,
+            rows_area.y.saturating_add(1),
+            rows_area.width,
+            rows_area.height.saturating_sub(1),
+        );
         frame.render_stateful_widget(table, table_area, &mut self.selection);
         if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
             let message = if self.differences_only {
@@ -773,7 +802,7 @@ impl App {
             };
             let message_area = ratatui::layout::Rect::new(
                 table_area.x + 2,
-                table_area.y + if !narrow && area.height >= 10 { 2 } else { 1 },
+                table_area.y + if bordered { 2 } else { 1 },
                 table_area.width.saturating_sub(4),
                 1,
             );
@@ -796,7 +825,7 @@ impl App {
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
         } else {
-            shortcut_line(area.width, self.differences_only, self.show_target)
+            shortcut_line(footer.width, self.differences_only, self.show_target)
         };
         frame.render_widget(Paragraph::new(controls), footer);
     }
@@ -804,6 +833,7 @@ impl App {
     fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
         let area = frame.area();
         self.can_confirm = false;
+        self.parameter_rows = Rect::default();
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
             return;
@@ -841,7 +871,7 @@ impl App {
                 if short {
                     message
                 } else {
-                    message.block(Block::bordered())
+                    message.block(Block::bordered().border_type(BorderType::Rounded))
                 },
                 body,
             );
@@ -868,7 +898,7 @@ impl App {
             }
             return;
         }
-        self.render_comparison(frame, target, path, area);
+        self.render_comparison(frame, target, path, area, None);
     }
 }
 
@@ -878,14 +908,16 @@ s        Save: File <- Live\n\
 d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
+Space    Select file / node\n\
 Enter    Parameter details / select item\n\
+Mouse    Click row, wheel to scroll\n\
 1/2/3    Files / Nodes / Parameters\n\
 Tab      Cycle panels\n\
 e        Edit YAML in external editor\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
 Enter/y  Confirm\n\
-Esc/n    Cancel\n\n\
+Esc/n    Cancel\n\
 Status symbols:\n\
 =  Same\n\
 *  Different\n\
@@ -1017,7 +1049,9 @@ fn render_plan(
     let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
     let heading = direction_heading(direction, area.width < 64, count);
     let body = if bordered {
-        Block::bordered().inner(panel)
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .inner(panel)
     } else {
         let [title, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(panel);
@@ -1033,7 +1067,9 @@ fn render_plan(
     let first = usize::from(scroll.offset) + 1;
     let last = (usize::from(scroll.offset) + usize::from(body.height)).min(total);
     if bordered {
-        let mut block = Block::bordered().title_top(padded_title(heading));
+        let mut block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title_top(padded_title(heading));
         if total > usize::from(body.height) {
             block = block.title_bottom(bottom_position(format!("{first}-{last} of {total}")));
         }
@@ -1219,6 +1255,8 @@ struct Workspace {
     node_cursor: ListState,
     focus: Focus,
     navigation_error: Option<String>,
+    file_rows: Rect,
+    node_rows: Rect,
 }
 
 impl Workspace {
@@ -1253,6 +1291,8 @@ impl Workspace {
                 Focus::Nodes
             },
             navigation_error: None,
+            file_rows: Rect::default(),
+            node_rows: Rect::default(),
         };
         workspace.reset_cursors();
         if !workspace.has_navigation() {
@@ -1313,7 +1353,7 @@ impl Workspace {
         self.navigation_error = None;
     }
 
-    // A cursor move is read-only. Only Enter changes the active pair.
+    // A cursor move is read-only. Only Space or Enter changes the active pair.
     // Return true when a new snapshot must be obtained.
     fn select_file(&mut self) -> bool {
         let index = self.file_cursor.selected().unwrap_or(self.file_index);
@@ -1400,9 +1440,9 @@ impl Workspace {
             self.nodes.clone()
         };
         let (title, state, active) = match which {
-            Focus::Files => ("[1] Files", &mut self.file_cursor, Some(self.file_index)),
+            Focus::Files => ("[1]─Files", &mut self.file_cursor, Some(self.file_index)),
             Focus::Nodes => (
-                "[2] Nodes",
+                "[2]─Nodes",
                 &mut self.node_cursor,
                 self.nodes.iter().position(|node| node == &self.target),
             ),
@@ -1420,12 +1460,17 @@ impl Workspace {
         } else {
             Style::default()
         };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title_top(padded_title(Line::styled(title, style)))
+            .border_style(style);
+        match which {
+            Focus::Files => self.file_rows = block.inner(area),
+            Focus::Nodes => self.node_rows = block.inner(area),
+            Focus::Parameters => unreachable!(),
+        }
         let list = List::new(items)
-            .block(
-                Block::bordered()
-                    .title_top(padded_title(Line::styled(title, style)))
-                    .border_style(style),
-            )
+            .block(block)
             .highlight_style(if focused {
                 Style::default()
                     .bg(Color::DarkGray)
@@ -1439,6 +1484,9 @@ impl Workspace {
 
     fn render(&mut self, frame: &mut Frame, app: &mut App) {
         let area = frame.area();
+        self.file_rows = Rect::default();
+        self.node_rows = Rect::default();
+        app.parameter_rows = Rect::default();
         if area.width < MIN_WIDTH
             || area.height < MIN_HEIGHT
             || app.preview.is_some()
@@ -1457,8 +1505,10 @@ impl Workspace {
         }
         let wide = area.width >= 100 && area.height >= 10;
         if wide {
+            let [body, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
             let [navigation, comparison] =
-                Layout::horizontal([Constraint::Percentage(27), Constraint::Fill(1)]).areas(area);
+                Layout::horizontal([Constraint::Percentage(27), Constraint::Fill(1)]).areas(body);
             if self.files.len() > 1 {
                 let [files, nodes] =
                     Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)])
@@ -1468,41 +1518,143 @@ impl Workspace {
             } else {
                 self.navigation_panel(frame, navigation, Focus::Nodes);
             }
-            app.render_comparison(frame, &self.target, self.path(), comparison);
+            app.render_comparison(frame, &self.target, self.path(), comparison, Some(footer));
             if self.focus != Focus::Parameters && app.busy.is_none() {
-                let footer = Rect::new(comparison.x, comparison.bottom() - 1, comparison.width, 1);
-                let text = self
-                    .navigation_error
-                    .as_deref()
-                    .unwrap_or("Enter: select | 1/2/3: panel | Tab | q: quit");
-                frame.render_widget(Clear, footer);
-                frame.render_widget(
-                    Paragraph::new(text.escape_debug().to_string()).style(Style::default().fg(
-                        if self.navigation_error.is_some() {
-                            Color::Red
-                        } else {
-                            Color::Green
-                        },
-                    )),
-                    footer,
-                );
+                self.render_navigation_footer(frame, footer);
             }
         } else if self.focus == Focus::Parameters {
-            app.render_comparison(frame, &self.target, self.path(), area);
+            app.render_comparison(frame, &self.target, self.path(), area, None);
         } else {
             let [body, footer] =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
             self.navigation_panel(frame, body, self.focus);
-            let text = if app.busy.is_some() {
-                app.state_label()
+            if app.busy.is_some() {
+                frame.render_widget(Paragraph::new(app.state_label()), footer);
             } else {
-                self.navigation_error
-                    .as_deref()
-                    .unwrap_or("Enter: select  1/2/3  Tab  q")
-                    .to_owned()
-            };
-            frame.render_widget(Paragraph::new(text.escape_debug().to_string()), footer);
+                self.render_navigation_footer(frame, footer);
+            }
         }
+    }
+
+    fn render_navigation_footer(&self, frame: &mut Frame, footer: Rect) {
+        let text = self
+            .navigation_error
+            .as_deref()
+            .unwrap_or(if footer.width >= 70 {
+                "Space: select | 1/2/3: panel | Tab | q: quit | ?: help"
+            } else {
+                "Space: select  1/2/3  Tab  q  ?"
+            });
+        frame.render_widget(Clear, footer);
+        frame.render_widget(
+            Paragraph::new(text.escape_debug().to_string()).style(Style::default().fg(
+                if self.navigation_error.is_some() {
+                    Color::Red
+                } else {
+                    Color::Green
+                },
+            )),
+            footer,
+        );
+    }
+
+    // A mouse event only changes focus/cursor or scrolls a modal. A file or
+    // node becomes active with Space/Enter, and writes still need keyboard confirmation.
+    fn handle_mouse(&mut self, app: &mut App, mouse: MouseEvent) {
+        if app.busy.is_some() || mouse.modifiers != KeyModifiers::NONE {
+            return;
+        }
+        let scroll_down = match mouse.kind {
+            MouseEventKind::ScrollDown => Some(true),
+            MouseEventKind::ScrollUp => Some(false),
+            MouseEventKind::Down(MouseButton::Left) => None,
+            _ => return,
+        };
+        if let Some(preview) = &mut app.preview {
+            if let Some(down) = scroll_down {
+                if down {
+                    preview.scroll.down();
+                } else {
+                    preview.scroll.up();
+                }
+            }
+            return;
+        }
+        if let Some(panel) = &mut app.panel {
+            if let Some(down) = scroll_down {
+                if down {
+                    panel.scroll_mut().down();
+                } else {
+                    panel.scroll_mut().up();
+                }
+            }
+            return;
+        }
+        let contains = |area: Rect| {
+            mouse.column >= area.x
+                && mouse.column < area.right()
+                && mouse.row >= area.y
+                && mouse.row < area.bottom()
+        };
+        let focus = if contains(self.file_rows) {
+            Focus::Files
+        } else if contains(self.node_rows) {
+            Focus::Nodes
+        } else if contains(app.parameter_rows) {
+            Focus::Parameters
+        } else {
+            return;
+        };
+        // Preserve list offsets from the last rendered frame for hit testing.
+        self.focus = focus;
+        self.navigation_error = None;
+        if let Some(down) = scroll_down {
+            if focus == Focus::Parameters {
+                app.handle(KeyEvent::new(
+                    if down { KeyCode::Down } else { KeyCode::Up },
+                    KeyModifiers::NONE,
+                ));
+            } else {
+                self.move_cursor(down);
+            }
+            return;
+        }
+        match focus {
+            Focus::Files => {
+                let index = self.file_cursor.offset() + usize::from(mouse.row - self.file_rows.y);
+                if index < self.files.len() {
+                    self.file_cursor.select(Some(index));
+                }
+            }
+            Focus::Nodes => {
+                let index = self.node_cursor.offset() + usize::from(mouse.row - self.node_rows.y);
+                if index < self.nodes.len() {
+                    self.node_cursor.select(Some(index));
+                }
+            }
+            Focus::Parameters => {
+                let index = app.selection.offset() + usize::from(mouse.row - app.parameter_rows.y);
+                if index < app.entries().len() {
+                    app.selection.select(Some(index));
+                }
+            }
+        }
+    }
+}
+
+struct MouseCapture;
+
+impl MouseCapture {
+    fn enable() -> io::Result<Self> {
+        let capture = Self;
+        crossterm::execute!(io::stdout(), EnableMouseCapture)?;
+        Ok(capture)
+    }
+}
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
     }
 }
 
@@ -1516,6 +1668,8 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
     let mut editor_notice = None;
     let result: io::Result<()> = loop {
         let session: io::Result<SessionExit> = ratatui::run(|terminal| {
+            // Disable capture before leaving the TUI (including editor handoff).
+            let _mouse = MouseCapture::enable()?;
             if editor_notice.is_some() {
                 while event::poll(Duration::ZERO)? {
                     event::read()?;
@@ -1554,7 +1708,15 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                 }
                 terminal.draw(|frame| workspace.render(frame, &mut app))?;
                 if event::poll(Duration::from_millis(100))? {
-                    if let Event::Key(key) = event::read()? {
+                    let event = event::read()?;
+                    if let Event::Mouse(mouse) = event {
+                        let size = terminal.size()?;
+                        if size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT {
+                            workspace.handle_mouse(&mut app, mouse);
+                        }
+                        continue;
+                    }
+                    if let Event::Key(key) = event {
                         let size = terminal.size()?;
                         let usable = size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT;
                         if !usable {
@@ -1612,7 +1774,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                         KeyCode::Up | KeyCode::Char('k') => {
                                             workspace.move_cursor(false)
                                         }
-                                        KeyCode::Enter if press => {
+                                        KeyCode::Char(' ') | KeyCode::Enter if press => {
                                             let changed = match workspace.focus {
                                                 Focus::Files => workspace.select_file(),
                                                 Focus::Nodes => workspace.select_node(),
@@ -1758,6 +1920,8 @@ mod tests {
             node_cursor: ListState::default(),
             focus: Focus::Parameters,
             navigation_error: None,
+            file_rows: Rect::default(),
+            node_rows: Rect::default(),
         };
         workspace.reset_cursors();
         workspace.focus(Focus::Nodes);
@@ -1786,14 +1950,34 @@ mod tests {
         };
         let full = draw(120, 24, &mut workspace, &mut app);
         assert!(
-            full.contains("[1] Files")
-                && full.contains("[2] Nodes")
-                && full.contains("[3] All parameters"),
+            full.contains("[1]─Files")
+                && full.contains("[2]─Nodes")
+                && full.contains("[3]─All parameters"),
             "{full}"
         );
+        assert!(
+            full.lines().last().unwrap().starts_with("Space: select"),
+            "{full}"
+        );
+        assert!(full.starts_with("╭─[1]─Files"), "{full}");
+        // The second file can be highlighted by clicking it, without changing
+        // the active target or initiating a write.
+        workspace.handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: workspace.file_rows.x,
+                row: workspace.file_rows.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(workspace.file_cursor.selected(), Some(1));
+        assert_eq!(workspace.path(), Path::new("robot.yaml"));
+        assert_eq!(workspace.focus, Focus::Files);
+        assert!(!app.can_confirm);
         let compact = draw(40, 6, &mut workspace, &mut app);
         assert!(
-            compact.contains("[1] Files")
+            compact.contains("[1]─Files")
                 && compact.contains("drive.yaml")
                 && !compact.contains("gain"),
             "{compact}"
@@ -1803,7 +1987,7 @@ mod tests {
         assert!(
             compact.contains("/robot/controller")
                 && compact.contains("gain")
-                && !compact.contains("[1] Files"),
+                && !compact.contains("[1]─Files"),
             "{compact}"
         );
         workspace.focus(Focus::Nodes);
@@ -2183,7 +2367,7 @@ mod tests {
         };
         let mut scroll = PanelScroll::default();
         let (start, color) = draw(&mut scroll, 100, 12);
-        assert!(start.starts_with("┌─CONFIRM Save:"));
+        assert!(start.starts_with("╭─CONFIRM Save:"));
         assert_eq!(color, FILE_COLOR);
         assert!(start.contains("1-9 of "));
         assert!(scroll.max > 0);
@@ -2236,10 +2420,10 @@ mod tests {
             entry("use_sim_time", Status::LiveOnly),
         ]));
         let screen = display(&mut app, 100, 24);
-        assert!(screen.starts_with("┌─All parameters (5)"));
-        assert!(screen.contains("1 of 5─┘"));
+        assert!(screen.starts_with("╭─All parameters (5)"));
+        assert!(screen.contains("1 of 5─╯"));
         app.handle(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert!(display(&mut app, 100, 24).contains("2 of 5─┘"));
+        assert!(display(&mut app, 100, 24).contains("2 of 5─╯"));
         for label in [
             "All parameters",
             "File YAML",
