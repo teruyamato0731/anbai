@@ -85,6 +85,18 @@ fn status_marker(status: Status) -> (&'static str, Style) {
     (symbol, Style::default().fg(color))
 }
 
+fn quit_key(key: KeyEvent) -> bool {
+    matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+        && (key.code == KeyCode::Char('q')
+            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+}
+
+fn confirmation_key(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && key.modifiers == KeyModifiers::NONE
+        && matches!(key.code, KeyCode::Char('y') | KeyCode::Enter)
+}
+
 fn direction_style(direction: Direction) -> Style {
     Style::default()
         .fg(match direction {
@@ -129,9 +141,9 @@ fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<
 
 fn confirmation_controls(width: u16) -> Line<'static> {
     let (confirm, cancel, scroll) = if width < 54 {
-        ("y:write", " n/Esc:cancel", " j/k:scroll")
+        ("Enter/y:write", " Esc:no", " j/k:scroll")
     } else {
-        ("y: confirm write", " | n/Esc: cancel", " | j/k: scroll")
+        ("Enter/y: confirm write", " | n/Esc: cancel", " | j/k: scroll")
     };
     let mut spans = vec![
         Span::styled(
@@ -421,9 +433,7 @@ impl App {
             // Never claim to cancel it or start another action.
             return Action::None;
         }
-        if key.code == KeyCode::Char('q')
-            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        if quit_key(key) {
             return Action::Quit;
         }
         if self.busy.is_some() {
@@ -433,10 +443,8 @@ impl App {
         }
         if let Some(preview) = &mut self.preview {
             match key.code {
-                KeyCode::Char('y')
-                    if key.kind == KeyEventKind::Press
-                        && key.modifiers == KeyModifiers::NONE
-                        && self.can_confirm =>
+                KeyCode::Char('y') | KeyCode::Enter
+                    if self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
@@ -888,7 +896,19 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
     let result: io::Result<()> = ratatui::run(|terminal| {
         start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
         loop {
-            if poll_work(&mut app, &mut pending) == Some(Job::Execute) && app.error.is_none() {
+            let completed = poll_work(&mut app, &mut pending);
+            if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
+                // Discard key events already queued during preparation, before
+                // showing the confirm screen. A quit remains a safe action.
+                while event::poll(Duration::ZERO)? {
+                    if let Event::Key(key) = event::read()?
+                        && quit_key(key)
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            if completed == Some(Job::Execute) && app.error.is_none() {
                 // Refresh the comparison once, without clearing the terminal or repeating the write.
                 start_work(
                     &mut app,
@@ -1034,6 +1054,7 @@ mod tests {
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
         assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
         assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         app.busy = Some(Job::Execute);
         assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
         app.finish_execute(Err("write outcome unknown".into()));
@@ -1135,6 +1156,7 @@ mod tests {
                 assert!(!app.can_confirm);
                 for code in [
                     KeyCode::Char('y'),
+                    KeyCode::Enter,
                     KeyCode::Char('a'),
                     KeyCode::Char('s'),
                     KeyCode::Char('r'),
@@ -1161,6 +1183,27 @@ mod tests {
         assert!(screen.contains("new_gain"));
         assert!(screen.contains("a: apply"));
         assert!(!screen.contains("old_gain"));
+    }
+
+    #[test]
+    fn confirmation_requires_unmodified_press() {
+        for code in [KeyCode::Enter, KeyCode::Char('y')] {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert!(confirmation_key(key));
+            assert!(!confirmation_key(KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key
+            }));
+            assert!(!confirmation_key(KeyEvent {
+                kind: KeyEventKind::Release,
+                ..key
+            }));
+            assert!(!confirmation_key(KeyEvent::new(code, KeyModifiers::CONTROL)));
+        }
+        assert!(!confirmation_key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        )));
     }
 
     #[test]
@@ -1235,8 +1278,8 @@ mod tests {
         assert_eq!(end_offset, scroll.offset);
         let (small, _) = draw(&mut scroll, 32, 5);
         let footer = small.lines().last().unwrap();
-        assert!(footer.contains("y:write"));
-        assert!(footer.contains("n/Esc:cancel"));
+        assert!(footer.contains("Enter/y:write"));
+        assert!(footer.contains("Esc:no"));
         assert!(footer.contains('/'));
         for _ in 0..200 {
             scroll.down();

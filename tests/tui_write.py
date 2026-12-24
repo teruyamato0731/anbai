@@ -197,26 +197,26 @@ def test(directory):
         # Filter/selection does not narrow the whole-file plan.
         term.press(b"d")
         term.wait(b"Differences only")
-        term.prepare("apply")
-        term.wait(b"2 parameter(s)", b"gain", b"label")
-        term.press(b"\r")
+        # Enter queued before the preview is displayed cannot confirm it.
+        term.press(b"a\r")
+        term.wait(b"CONFIRM", b"Apply:", b"2 parameter(s)", b"gain", b"label")
         assert cli("fetch", TARGET) == before
         # The preview is readable in a low VS Code terminal; true tiny
         # viewports still disable confirmation.
         term.resize(40, 5)
-        term.wait(b"CONFIRM", b"Apply:", b"y:write")
+        term.wait(b"CONFIRM", b"Apply:", b"Enter/y:write")
         term.press(b"j")
         term.press(b"k")
         term.resize(40, 4)
         term.wait(b"terminal too small")
-        term.press(b"y")
+        term.press(b"\r")
         assert cli("fetch", TARGET) == before
         term.resize(28, 7)
         term.wait(b"terminal too small")
         term.press(b"y")
         assert cli("fetch", TARGET) == before
         term.resize(40, 5)
-        term.wait(b"CONFIRM", b"Apply:", b"y:write")
+        term.wait(b"CONFIRM", b"Apply:", b"Enter/y:write")
         term.resize(110, 26)
         term.wait(b"CONFIRM", b"Apply:")
         term.press(b"n")
@@ -278,7 +278,7 @@ def test(directory):
         path.write_bytes(source)
         term.refresh()
         term.prepare("save")
-        term.press(b"y")
+        term.press(b"\r\r")
         term.wait(b"saved 2 parameter(s)")
         assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         golden = external.read_bytes()

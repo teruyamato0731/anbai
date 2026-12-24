@@ -209,8 +209,9 @@ or synchronization and no per-parameter edit control.
   (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
   exact target and before/after values; scroll with j/k or arrows.
-- Only a deliberate `y` key confirms; `n` or Escape cancels. Enter and repeated
-  confirmation events do not execute. An invalid or empty plan cannot write.
+- Only a deliberate `Enter` or `y` key on the rendered confirmation screen
+  confirms; `n` or Escape cancels. Keys queued during preparation and repeat
+  events do not confirm. An invalid or empty plan cannot write.
   After confirmation the same CLI atomic execution paths and type constraints
   apply. Apply additionally refuses if file bytes or identity changed since
   the TUI preview; Save uses its existing strict source checks and atomic
