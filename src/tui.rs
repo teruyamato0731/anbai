@@ -49,22 +49,66 @@ struct Preview {
     scroll: u16,
 }
 
-fn status_style(status: Status) -> Style {
-    Style::default().fg(match status {
-        Status::Same => Color::Green,
-        Status::Different => Color::Yellow,
-        Status::TypeMismatch => Color::Red,
-        Status::FileOnly | Status::LiveOnly => Color::Cyan,
-    })
+const FILE_COLOR: Color = Color::Green;
+const LIVE_COLOR: Color = Color::Magenta;
+
+fn status_marker(status: Status) -> (&'static str, Style) {
+    let (symbol, color) = match status {
+        Status::Same => ("=", Color::Reset),
+        Status::Different => ("*", Color::Yellow),
+        Status::TypeMismatch => ("!", Color::Red),
+        Status::FileOnly => ("<", FILE_COLOR),
+        Status::LiveOnly => (">", LIVE_COLOR),
+    };
+    (symbol, Style::default().fg(color))
 }
 
-fn direction_style(direction: Direction) -> Style {
+fn action_style() -> Style {
     Style::default()
-        .fg(match direction {
-            Direction::Apply => Color::Cyan,
-            Direction::Save => Color::Magenta,
-        })
+        .fg(Color::Green)
         .add_modifier(Modifier::BOLD)
+}
+
+fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<'static> {
+    let (action, arrow) = match direction {
+        Direction::Apply => ("Apply", " -> "),
+        Direction::Save => ("Save", " <- "),
+    };
+    let (file, live) = if compact {
+        ("File", "Live")
+    } else {
+        ("File YAML", "Live ROS")
+    };
+    let count = if compact {
+        format!(" ({count})")
+    } else {
+        format!(" | {count} parameter(s)")
+    };
+    Line::from(vec![
+        Span::styled(format!("CONFIRM {action}: "), action_style()),
+        Span::styled(file, Style::default().fg(FILE_COLOR)),
+        Span::raw(if compact { arrow.trim() } else { arrow }),
+        Span::styled(live, Style::default().fg(LIVE_COLOR)),
+        Span::raw(count),
+    ])
+}
+
+fn confirmation_controls(width: u16) -> Line<'static> {
+    let (confirm, cancel, scroll) = if width < 54 {
+        ("y:write", " n/Esc:cancel", " j/k:scroll")
+    } else {
+        ("y: confirm write", " | n/Esc: cancel", " | j/k: scroll")
+    };
+    Line::from(vec![
+        Span::styled(
+            confirm,
+            Style::default()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(cancel),
+        Span::raw(scroll),
+    ])
 }
 
 fn value(field: Option<&Field>) -> &str {
@@ -121,9 +165,9 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         "d: All"
     };
     let items = [
-        ("a: apply", direction_style(Direction::Apply)),
-        ("s: save", direction_style(Direction::Save)),
-        (filter, Style::default().fg(Color::Cyan)),
+        ("a: apply", action_style()),
+        ("s: save", action_style()),
+        (filter, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         ("j/k: select", Style::default()),
@@ -155,6 +199,10 @@ fn preview_text(description: &str) -> Text<'_> {
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD)
+                } else if line.starts_with("File:") {
+                    Style::default().fg(FILE_COLOR)
+                } else if line.starts_with("Node:") {
+                    Style::default().fg(LIVE_COLOR)
                 } else if line.starts_with('"') {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
@@ -315,10 +363,10 @@ impl App {
             );
         }
         if let Some(notice) = &self.notice {
-            return format!("{}\nSnapshot ready (r: refresh)", notice.escape_debug());
+            return notice.escape_debug().to_string();
         }
         if self.has_snapshot {
-            "Snapshot ready (r: refresh)".into()
+            String::new()
         } else {
             "No snapshot".into()
         }
@@ -355,7 +403,7 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
                     self.preview = None;
                     self.can_confirm = false;
-                    self.notice = Some("Cancelled; no write".into());
+                    self.notice = None;
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     preview.scroll = preview
@@ -425,8 +473,6 @@ impl App {
             0
         } else if area.height >= 10 && self.error.is_some() {
             3
-        } else if area.height >= 8 && self.notice.is_some() {
-            2
         } else {
             1
         };
@@ -461,27 +507,15 @@ impl App {
         let rows: Vec<_> = entries
             .iter()
             .map(|entry| {
-                let short_status = match entry.status {
-                    Status::Same => "=",
-                    Status::Different => "!",
-                    Status::TypeMismatch => "T",
-                    Status::FileOnly => "F",
-                    Status::LiveOnly => "R",
-                };
+                let (symbol, style) = status_marker(entry.status);
                 Row::new([
                     Cell::from(entry.name.escape_debug().to_string()),
-                    Cell::from(if narrow {
-                        short_status
-                    } else {
-                        entry.status.label()
-                    })
-                    .style(status_style(entry.status)),
+                    Cell::from(symbol).style(style),
                     Cell::from(if narrow {
                         compact_types(entry)
                     } else {
                         types(entry)
-                    })
-                    .style(Style::default().fg(Color::Cyan)),
+                    }),
                     Cell::from(value(entry.file.as_ref()).to_owned()),
                     Cell::from(value(entry.live.as_ref()).to_owned()),
                 ])
@@ -500,10 +534,10 @@ impl App {
             )
         } else {
             (
-                ["Parameter", "Status", "Type", "File YAML", "Live ROS"],
+                ["Parameter", "S", "Type", "File YAML", "Live ROS"],
                 [
                     Constraint::Fill(3),
-                    Constraint::Length(13),
+                    Constraint::Length(1),
                     Constraint::Fill(2),
                     Constraint::Fill(2),
                     Constraint::Fill(2),
@@ -514,8 +548,8 @@ impl App {
             Cell::from(headers[0]),
             Cell::from(headers[1]),
             Cell::from(headers[2]),
-            Cell::from(headers[3]).style(Style::default().fg(Color::Cyan)),
-            Cell::from(headers[4]).style(Style::default().fg(Color::Magenta)),
+            Cell::from(headers[3]).style(Style::default().fg(FILE_COLOR)),
+            Cell::from(headers[4]).style(Style::default().fg(LIVE_COLOR)),
         ])
         .style(Style::default().add_modifier(Modifier::BOLD));
         let mut table = Table::new(rows, widths)
@@ -536,7 +570,7 @@ impl App {
                 Block::bordered().title(Span::styled(
                     format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),
                 )),
             );
@@ -578,15 +612,15 @@ impl App {
         if let Some(job @ (Job::Prepare(_) | Job::Execute | Job::RefreshAfterWrite)) = self.busy {
             let short = area.height < 8;
             let [title, body, footer] = Layout::vertical([
-                Constraint::Length(if short { 1 } else { 2 }),
-                Constraint::Min(if short { 2 } else { 3 }),
-                Constraint::Length(if short { 1 } else { 2 }),
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(1),
             ])
             .areas(area);
             let (heading, style, hint) = match job {
                 Job::Prepare(direction) => (
                     format!("PREPARE: {}", direction.label()),
-                    direction_style(direction),
+                    action_style(),
                     "Reading a fresh plan; no write | q: quit",
                 ),
                 Job::Execute => (
@@ -620,71 +654,28 @@ impl App {
         }
         if let Some(preview) = &self.preview {
             self.can_confirm = true;
-            let short = area.height < 8;
+            let compact = area.width < 64;
             let [title, body, footer] = Layout::vertical([
-                Constraint::Length(if short { 1 } else { 2 }),
-                Constraint::Min(if short { 2 } else { 3 }),
-                Constraint::Length(if short { 1 } else { 2 }),
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(1),
             ])
             .areas(area);
-            let heading = if short {
-                let action = match preview.plan.direction() {
-                    Direction::Apply => "Apply",
-                    Direction::Save => "Save",
-                };
-                format!("CONFIRM: {action}: {} item(s)", preview.plan.count())
-            } else {
-                format!(
-                    "CONFIRM: {}\n{} parameter(s); entire plan",
-                    preview.plan.direction().label(),
-                    preview.plan.count()
-                )
-            };
             frame.render_widget(
-                Paragraph::new(heading).style(direction_style(preview.plan.direction())),
+                Paragraph::new(direction_heading(
+                    preview.plan.direction(),
+                    compact,
+                    preview.plan.count(),
+                )),
                 title,
             );
+            // Keep the exact plan values scrollable instead of truncating them
+            // to table cells, including in the five-line layout.
             let message = Paragraph::new(preview_text(preview.plan.description()))
                 .wrap(Wrap { trim: false })
                 .scroll((preview.scroll, 0));
-            frame.render_widget(
-                if short {
-                    message
-                } else {
-                    message.block(Block::bordered().title("Before / After"))
-                },
-                body,
-            );
-            if short {
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(
-                            "y:write",
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(" n/Esc:cancel j/k:scroll"),
-                    ])),
-                    footer,
-                );
-                return;
-            }
-            frame.render_widget(
-                Paragraph::new(Text::from(vec![
-                    Line::from(vec![
-                        Span::styled(
-                            "y: confirm write",
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(" | n/Esc: cancel"),
-                    ]),
-                    Line::raw("j/k or arrows: scroll plan"),
-                ])),
-                footer,
-            );
+            frame.render_widget(message, body);
+            frame.render_widget(Paragraph::new(confirmation_controls(area.width)), footer);
             return;
         }
         self.render_comparison(frame, target, path);
@@ -1002,8 +993,9 @@ mod tests {
             .find_map(|(y, line)| line.find("[9]").map(|x| (y, x)))
             .unwrap();
         assert_eq!(x1, x2);
-        let status1 = lines[y1].find("different").unwrap();
-        let status2 = lines[y2].find("type_mismatch").unwrap();
+        let status1 = lines[y1].find('*').unwrap();
+        let status2 = lines[y2].find('!').unwrap();
+        assert_eq!(status1, status2);
         assert_eq!(buffer[(status1 as u16, y1 as u16)].fg, Color::Yellow);
         assert_eq!(buffer[(status2 as u16, y2 as u16)].fg, Color::Red);
     }
@@ -1020,7 +1012,6 @@ mod tests {
         assert!(screen.contains("SYNC COMPLETE"));
         assert!(screen.contains("Refreshing after write"));
         assert!(!screen.contains("File YAML"));
-        assert!(!screen.contains("different"));
         assert!(!app.can_confirm);
         app.finish_refresh(Err("network error".into()));
         assert!(app.state_label().contains("stale snapshot"));
@@ -1064,6 +1055,29 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_layout_and_direction() {
+        for (direction, arrow) in [(Direction::Apply, " -> "), (Direction::Save, " <- ")] {
+            for compact in [true, false] {
+                let title = direction_heading(direction, compact, 2).to_string();
+                assert!(title.contains(if compact { arrow.trim() } else { arrow }));
+                assert!(title.contains("CONFIRM"));
+                if compact {
+                    assert!(title.len() <= usize::from(MIN_WIDTH));
+                } else {
+                    assert!(title.contains("2 parameter(s)"));
+                }
+            }
+        }
+        assert!(confirmation_controls(MIN_WIDTH).to_string().len() <= usize::from(MIN_WIDTH));
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
+        assert!(app.state_label().is_empty());
+        app.finish_execute(Ok("applied 1 parameter(s)".into()));
+        app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
+        assert_eq!(app.state_label(), "applied 1 parameter(s)");
+    }
+
+    #[test]
     fn render_all_states_and_narrow_screen() {
         let mut app = App::new();
         app.begin_refresh();
@@ -1082,11 +1096,21 @@ mod tests {
             "Live ROS",
             "enabled",
             "gain",
-            "type_mismatch",
-            "file_only",
-            "live_only",
+            "label",
+            "limit",
+            "use_sim_time",
         ] {
             assert!(screen.contains(label), "{screen}");
+        }
+        for (name, marker) in [
+            ("enabled", "="),
+            ("gain", "*"),
+            ("label", "!"),
+            ("limit", "<"),
+            ("use_sim_time", ">"),
+        ] {
+            let row = screen.lines().find(|line| line.contains(name)).unwrap();
+            assert!(row.split_whitespace().skip_while(|word| *word != name).nth(1) == Some(marker), "{row}");
         }
         app.toggle_filter();
         assert!(!display(&mut app, 100, 24).contains("enabled"));

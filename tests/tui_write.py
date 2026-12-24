@@ -156,7 +156,8 @@ class Terminal:
     def prepare(self, direction):
         self.press(b"a" if direction == "apply" else b"s")
         self.wait(b"CONFIRM", b"Apply:" if direction == "apply" else b"Save:",
-                  b"Before", b"After", b"confirm write")
+                  b"Before", b"After", b"confirm write",
+                  b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
 
     def __enter__(self):
         try:
@@ -219,7 +220,7 @@ def test(directory):
         term.resize(110, 26)
         term.wait(b"CONFIRM", b"Apply:")
         term.press(b"n")
-        term.wait(b"Cancelled", b"write")
+        term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == source
 
         # Source changed since the actual frozen preview: do not send.
@@ -254,7 +255,7 @@ def test(directory):
         assert '"gain"\tdouble\t2.0' in applied and '"label"\tstring\t"new"' in applied
         assert '"untouched"\tinteger\t42' in applied
         assert path.read_bytes() == source
-        term.wait(b"Snapshot ready")
+        term.wait(b"a: apply", b"s: save")
         assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"a")
         term.wait(b"No changes", b"no write")
@@ -267,7 +268,7 @@ def test(directory):
         term.prepare("save")
         term.wait(b"2 parameter(s)", b"gain", b"label")
         term.press(b"n")
-        term.wait(b"Cancelled")
+        term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         term.prepare("save")
         path.write_bytes(stale)
@@ -283,7 +284,7 @@ def test(directory):
         golden = external.read_bytes()
         assert path.read_bytes() == golden
         assert cli("fetch", TARGET) == live
-        term.wait(b"Snapshot ready")
+        term.wait(b"a: apply", b"s: save")
         assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"s")
         term.wait(b"No changes", b"no write")

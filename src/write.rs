@@ -30,7 +30,7 @@ impl Direction {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Apply => "Apply: File YAML -> Live ROS",
-            Self::Save => "Save: Live ROS -> File YAML",
+            Self::Save => "Save: File YAML <- Live ROS",
         }
     }
 }
@@ -88,12 +88,7 @@ impl Plan {
                 (changes, Some(candidate), &file)
             }
         };
-        let mut description = format!(
-            "{}\nFile: {:?}\nNode: {target}\n{} parameter(s)\n",
-            direction.label(),
-            path,
-            changes.len()
-        );
+        let mut description = String::new();
         for change in &changes {
             let current = original
                 .get(&change.name)
@@ -102,7 +97,7 @@ impl Plan {
             let (_, after) = render(&change.value)?;
             writeln!(
                 &mut description,
-                "\n{:?} ({kind})\n  Before: {before}\n  After:  {after}",
+                "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
                 change.name
             )?;
             // Keep the whole plan inspectable within the TUI scroll range.
@@ -111,6 +106,12 @@ impl Plan {
                     "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
                 );
             }
+        }
+        writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+        if description.len() > 32 * 1024 {
+            return Err(
+                "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
+            );
         }
         Ok((
             Self {

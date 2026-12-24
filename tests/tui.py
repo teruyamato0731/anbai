@@ -71,7 +71,7 @@ def tui(path, quit_key, refresh=False):
 
     try:
         wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
-                 b"1.0", b"1.25", b"type_mismatch", b"file_only", b"live_only")
+                 b"1.0", b"1.25", b"count !", b"file_extra <", b"gain *")
         if refresh:
             original = path.read_bytes()
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
