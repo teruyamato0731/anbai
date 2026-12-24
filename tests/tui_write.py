@@ -275,7 +275,7 @@ def test(directory):
         term.press(b"a")
         term.wait(b"No changes", b"no write")
 
-        # Save changes only existing scalars and does not touch live values.
+        # Save existing scalar changes without touching live values.
         external.write_bytes(source.replace(b"gain: 2.0", b"gain: 3.0").replace(b'"new"', b'"other"'))
         assert "applied 2 parameter(s)" in cli("apply", external, TARGET, "-y")
         live = cli("fetch", TARGET)
@@ -305,12 +305,23 @@ def test(directory):
         term.wait(b"No changes", b"no write")
         assert path.read_bytes() == golden
 
-        # Wrong type or a changed array cannot become a save plan.
-        invalid = golden.replace(b'commands: ["old"]', b'commands: ["new"]')
+        # Existing array elements can be saved with the same confirmation flow.
+        array_change = golden.replace(b'commands: ["old"]', b'commands: ["new"]')
+        path.write_bytes(array_change)
+        term.refresh()
+        term.prepare("save")
+        term.wait(b"1 parameter(s)", b"commands")
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"a: apply", b"s: save")
+        assert path.read_bytes() == golden and cli("fetch", TARGET) == live
+
+        # A length change cannot become a save plan.
+        invalid = golden.replace(b'commands: ["old"]', b'commands: ["new", "extra"]')
         path.write_bytes(invalid)
         term.refresh()
         term.press(b"s")
-        term.wait(b"changed scalars only", b"file not saved")
+        term.wait(b"array length changes", b"file not saved")
         assert path.read_bytes() == invalid and cli("fetch", TARGET) == live
 
         # A rejected atomic request is reported rather than retried.

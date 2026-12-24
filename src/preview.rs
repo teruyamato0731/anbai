@@ -5,7 +5,7 @@ use crate::{
     valid_fqn,
 };
 use oneyaml::{Document, NodeKind, NodeRef, ScalarStyle};
-use ros_env::rcl_interfaces::msg::Parameter;
+use ros_env::rcl_interfaces::msg::{Parameter, ParameterValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder},
@@ -18,9 +18,24 @@ use std::{
 
 const MAX_DEPTH: usize = 32;
 
-struct Location {
+struct ScalarLocation {
     span: Range<usize>,
-    style: Option<ScalarStyle>,
+    style: ScalarStyle,
+}
+
+enum Location {
+    Scalar(ScalarLocation),
+    Array(Vec<ScalarLocation>),
+}
+
+fn scalar_location(node: NodeRef<'_>) -> Result<ScalarLocation> {
+    guard(node)?;
+    let scalar = node.as_scalar().ok_or("expected a scalar parameter")?;
+    let span = node.span();
+    Ok(ScalarLocation {
+        span: span.start..span.end,
+        style: scalar.style(),
+    })
 }
 type Origins = BTreeMap<String, BTreeMap<String, Location>>;
 type Values = BTreeMap<String, BTreeMap<String, Value>>;
@@ -87,34 +102,33 @@ fn flatten(
             flatten(value, &name, depth + 1, out)?;
             continue;
         }
-        let style = match value.kind() {
-            NodeKind::Scalar => Some(value.as_scalar().ok_or("invalid scalar")?.style()),
+        let location = match value.kind() {
+            NodeKind::Scalar => Location::Scalar(scalar_location(value)?),
             NodeKind::Sequence => {
                 let sequence = value.as_sequence().ok_or("invalid sequence")?;
                 if sequence.is_empty() {
                     return Err("empty array outside preview subset".into());
                 }
+                let mut members = Vec::new();
                 for member in sequence.iter() {
-                    guard(member)?;
-                    if member.kind() != NodeKind::Scalar {
-                        return Err("nested array outside preview subset".into());
+                    let location = scalar_location(member)?;
+                    let span = value.span();
+                    if location.span.start < span.start
+                        || location.span.end > span.end
+                        || location.span.start >= location.span.end
+                        || members.last().is_some_and(|previous: &ScalarLocation| {
+                            previous.span.end > location.span.start
+                        })
+                    {
+                        return Err("invalid array member origin".into());
                     }
+                    members.push(location);
                 }
-                None
+                Location::Array(members)
             }
             _ => return Err("unsupported parameter source".into()),
         };
-        let span = value.span();
-        if out
-            .insert(
-                name,
-                Location {
-                    span: span.start..span.end,
-                    style,
-                },
-            )
-            .is_some()
-        {
+        if out.insert(name, location).is_some() {
             return Err("ambiguous flattened parameter origin".into());
         }
     }
@@ -168,10 +182,8 @@ fn canonical_plain(token: &str) -> bool {
         && fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn replace(source: &str, location: &Location, token: &str) -> Result<String> {
-    let style = location
-        .style
-        .ok_or("only existing scalar values can be edited")?;
+fn validate_replacement(source: &str, location: &ScalarLocation, token: &str) -> Result<()> {
+    let style = location.style;
     let old = source
         .get(location.span.clone())
         .ok_or("invalid source span")?;
@@ -181,6 +193,17 @@ fn replace(source: &str, location: &Location, token: &str) -> Result<String> {
         || token.len() > MAX_BYTES
     {
         return Err("only single-line scalar tokens are supported".into());
+    }
+    let old_doc = Document::parse(old)?;
+    let old_root = old_doc.root().ok_or("missing original scalar")?;
+    guard(old_root)?;
+    if old_root.span().start != 0
+        || old_root.span().end != old.len()
+        || old_root
+            .as_scalar()
+            .is_none_or(|scalar| scalar.style() != style)
+    {
+        return Err("invalid original scalar span".into());
     }
     let doc = Document::parse(token)?;
     let root = doc.root().ok_or("missing replacement scalar")?;
@@ -201,12 +224,42 @@ fn replace(source: &str, location: &Location, token: &str) -> Result<String> {
             );
         }
     }
-    let mut candidate = source.to_owned();
-    candidate.replace_range(location.span.clone(), token);
-    if candidate.len() > MAX_BYTES {
+    Ok(())
+}
+
+// Build the candidate once, in source order. Repeated full-file clones for
+// arrays with many changed elements would be quadratic.
+fn replace_many(source: &str, mut edits: Vec<(&ScalarLocation, String)>) -> Result<String> {
+    edits.sort_unstable_by_key(|(location, _)| location.span.start);
+    let mut candidate = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for (location, token) in edits {
+        validate_replacement(source, location, &token)?;
+        let unchanged = source
+            .get(cursor..location.span.start)
+            .ok_or("overlapping or invalid save edits; file not saved")?;
+        if candidate
+            .len()
+            .saturating_add(unchanged.len())
+            .saturating_add(token.len())
+            > MAX_BYTES
+        {
+            return Err("candidate too large".into());
+        }
+        candidate.push_str(unchanged);
+        candidate.push_str(&token);
+        cursor = location.span.end;
+    }
+    let tail = source.get(cursor..).ok_or("invalid source span")?;
+    if candidate.len().saturating_add(tail.len()) > MAX_BYTES {
         return Err("candidate too large".into());
     }
+    candidate.push_str(tail);
     Ok(candidate)
+}
+
+fn replace(source: &str, location: &ScalarLocation, token: &str) -> Result<String> {
+    replace_many(source, vec![(location, token.to_owned())])
 }
 
 struct Scratch(PathBuf);
@@ -269,11 +322,11 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
 
 // Render only supported ROS scalars; the native parser must reproduce every
 // exact typed value before any candidate can be committed.
-fn save_token(value: &Value, location: &Location) -> Result<String> {
+fn save_token(value: &Value, location: &ScalarLocation) -> Result<String> {
     match (value, location.style) {
-        (Value::Bool(v), Some(ScalarStyle::Plain)) => Ok(v.to_string()),
-        (Value::Int(v), Some(ScalarStyle::Plain)) => Ok(v.to_string()),
-        (Value::Double(bits), Some(ScalarStyle::Plain)) => {
+        (Value::Bool(v), ScalarStyle::Plain) => Ok(v.to_string()),
+        (Value::Int(v), ScalarStyle::Plain) => Ok(v.to_string()),
+        (Value::Double(bits), ScalarStyle::Plain) => {
             let value = f64::from_bits(*bits);
             if !value.is_finite() {
                 return Err("non-finite double cannot be saved".into());
@@ -285,7 +338,7 @@ fn save_token(value: &Value, location: &Location) -> Result<String> {
             }
             Ok(token)
         }
-        (Value::String(s), Some(ScalarStyle::SingleQuoted)) => {
+        (Value::String(s), ScalarStyle::SingleQuoted) => {
             if s.chars()
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
             {
@@ -293,7 +346,7 @@ fn save_token(value: &Value, location: &Location) -> Result<String> {
             }
             Ok(format!("'{}'", s.replace('\'', "''")))
         }
-        (Value::String(s), Some(ScalarStyle::DoubleQuoted)) => {
+        (Value::String(s), ScalarStyle::DoubleQuoted) => {
             use std::fmt::Write as _;
             let mut token = String::from("\"");
             for c in s.chars() {
@@ -313,10 +366,88 @@ fn save_token(value: &Value, location: &Location) -> Result<String> {
             token.push('"');
             Ok(token)
         }
-        _ => Err(
-            "unsupported changed source form; save supports existing canonical scalars only".into(),
-        ),
+        _ => Err("unsupported changed source form; save requires canonical scalar tokens".into()),
     }
+}
+
+fn save_value(value: &ParameterValue) -> Result<Value> {
+    Ok(match value.type_ {
+        1 => Value::Bool(value.bool_value),
+        2 => Value::Int(value.integer_value),
+        3 => Value::Double(value.double_value.to_bits()),
+        4 => Value::String(value.string_value.clone()),
+        6 => Value::Array(
+            6,
+            value
+                .bool_array_value
+                .iter()
+                .copied()
+                .map(Value::Bool)
+                .collect(),
+        ),
+        7 => Value::Array(
+            7,
+            value
+                .integer_array_value
+                .iter()
+                .copied()
+                .map(Value::Int)
+                .collect(),
+        ),
+        8 => Value::Array(
+            8,
+            value
+                .double_array_value
+                .iter()
+                .map(|v| Value::Double(v.to_bits()))
+                .collect(),
+        ),
+        9 => Value::Array(
+            9,
+            value
+                .string_array_value
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
+        _ => return Err("unsupported save parameter type".into()),
+    })
+}
+
+fn collect_edits<'a>(
+    location: &'a Location,
+    old: &Value,
+    new: &Value,
+    edits: &mut Vec<(&'a ScalarLocation, String)>,
+) -> Result<()> {
+    if old == new {
+        return Err("invalid save edit: unchanged value".into());
+    }
+    match (location, old, new) {
+        (Location::Scalar(location), old, new)
+            if old.scalar_type().is_some() && old.scalar_type() == new.scalar_type() =>
+        {
+            edits.push((location, save_token(new, location)?));
+        }
+        (Location::Array(members), Value::Array(old_kind, old), Value::Array(new_kind, new))
+            if old_kind == new_kind && matches!(*old_kind, 6..=9) =>
+        {
+            if old.is_empty() || old.len() != new.len() || old.len() != members.len() {
+                return Err("array length changes are not supported; file not saved".into());
+            }
+            for ((location, old), new) in members.iter().zip(old).zip(new) {
+                if old.scalar_type().is_none() || old.scalar_type() != new.scalar_type() {
+                    return Err("invalid array element type".into());
+                }
+                if old != new {
+                    edits.push((location, save_token(new, location)?));
+                }
+            }
+        }
+        _ => return Err("invalid save edit type or source form".into()),
+    }
+    Ok(())
 }
 
 pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) -> Result<String> {
@@ -335,31 +466,12 @@ pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) 
         let old = target_values
             .get(&change.name)
             .ok_or("missing original ROS value")?;
-        let new = match change.value.type_ {
-            1 => Value::Bool(change.value.bool_value),
-            2 => Value::Int(change.value.integer_value),
-            3 => Value::Double(change.value.double_value.to_bits()),
-            4 => Value::String(change.value.string_value.clone()),
-            _ => {
-                return Err(
-                    "changed arrays and other nonscalar parameters are not supported by save"
-                        .into(),
-                );
-            }
-        };
-        if old.scalar_type().is_none() || old.scalar_type() != new.scalar_type() || old == &new {
-            return Err("invalid save edit type or unchanged value".into());
-        }
+        let new = save_value(&change.value)?;
         let location = locations.get(&change.name).ok_or("missing source origin")?;
-        let token = save_token(&new, location)?;
-        edits.push((location, token));
+        collect_edits(location, old, &new, &mut edits)?;
         target_values.insert(change.name.clone(), new);
     }
-    edits.sort_unstable_by_key(|(location, _)| std::cmp::Reverse(location.span.start));
-    let mut candidate = source.to_owned();
-    for (location, token) in edits {
-        candidate = replace(&candidate, location, &token)?;
-    }
+    let candidate = replace_many(source, edits)?;
     let after_origins = origins(&candidate)?;
     fs::write(&after, &candidate)?;
     if typed(&after, &after_origins)? != expected {
@@ -381,6 +493,9 @@ pub(super) fn run(
         .get(node)
         .and_then(|names| names.get(parameter))
         .ok_or("target parameter not found")?;
+    let Location::Scalar(location) = location else {
+        return Err("preview supports existing scalar values only".into());
+    };
     let candidate = replace(&source, location, token)?;
     let after_origins = origins(&candidate)?;
     let scratch = Scratch::new()?;
@@ -442,9 +557,65 @@ mod tests {
     fn exact_origin_and_byte_local_replacement() {
         let source = "# keep\r\n/n:\r\n  ros__parameters:\r\n    nested:\r\n      kp: 1.0 # comment\r\n    other: 1.0";
         let map = origins(source).unwrap();
-        let candidate = replace(source, &map["/n"]["nested.kp"], "2.0").unwrap();
+        let Location::Scalar(location) = &map["/n"]["nested.kp"] else {
+            panic!("expected scalar origin");
+        };
+        let candidate = replace(source, location, "2.0").unwrap();
         assert_eq!(candidate, source.replace("kp: 1.0", "kp: 2.0"));
-        assert!(replace(source, &map["/n"]["nested.kp"], "2.0 # inject").is_err());
+        assert!(replace(source, location, "2.0 # inject").is_err());
+    }
+
+    #[test]
+    fn array_edits_are_element_local_and_preserve_style() {
+        let source = concat!(
+            "# keep\r\n/n:\r\n  ros__parameters:\r\n",
+            "    flow: [1.0, 0.0, 2.0] # keep flow\r\n",
+            "    block:\r\n      - 'old' # keep item\r\n      - \"keep\"\r\n",
+            "/other:\r\n  ros__parameters:\r\n    flow: [1.0, 0.0, 2.0]\r\n",
+        );
+        let map = origins(source).unwrap();
+        let old = Value::Array(
+            8,
+            vec![
+                Value::Double(1.0f64.to_bits()),
+                Value::Double(0.0f64.to_bits()),
+                Value::Double(2.0f64.to_bits()),
+            ],
+        );
+        let new = Value::Array(
+            8,
+            vec![
+                Value::Double(1.0f64.to_bits()),
+                Value::Double((-0.0f64).to_bits()),
+                Value::Double(3.0f64.to_bits()),
+            ],
+        );
+        let mut edits = Vec::new();
+        collect_edits(&map["/n"]["flow"], &old, &new, &mut edits).unwrap();
+        assert_eq!(edits.len(), 2);
+        let old = Value::Array(
+            9,
+            vec![Value::String("old".into()), Value::String("keep".into())],
+        );
+        let new = Value::Array(
+            9,
+            vec![
+                Value::String("it's ready".into()),
+                Value::String("keep".into()),
+            ],
+        );
+        collect_edits(&map["/n"]["block"], &old, &new, &mut edits).unwrap();
+        assert_eq!(edits.len(), 3);
+        let candidate = replace_many(source, edits).unwrap();
+        let expected = source
+            .replacen("[1.0, 0.0, 2.0]", "[1.0, -0.0, 3.0]", 1)
+            .replace("'old'", "'it''s ready'");
+        assert_eq!(candidate, expected);
+
+        let mut edits = Vec::new();
+        let different_length = Value::Array(9, vec![Value::String("new".into())]);
+        assert!(collect_edits(&map["/n"]["block"], &old, &different_length, &mut edits).is_err());
+        assert!(edits.is_empty());
     }
 
     #[test]

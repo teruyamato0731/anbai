@@ -15,9 +15,34 @@ pub(super) fn plan(file: &Parameters, live: &Parameters) -> Result<Vec<Parameter
             return Err(format!("parameter {name:?}: type mismatch; file not saved").into());
         }
         if !same(original, value) {
-            if !(1..=4).contains(&value.type_) {
+            let lengths = match value.type_ {
+                1..=4 => None,
+                6 => Some((
+                    original.bool_array_value.len(),
+                    value.bool_array_value.len(),
+                )),
+                7 => Some((
+                    original.integer_array_value.len(),
+                    value.integer_array_value.len(),
+                )),
+                8 => Some((
+                    original.double_array_value.len(),
+                    value.double_array_value.len(),
+                )),
+                9 => Some((
+                    original.string_array_value.len(),
+                    value.string_array_value.len(),
+                )),
+                _ => {
+                    return Err(format!(
+                        "parameter {name:?}: unsupported save type; file not saved"
+                    )
+                    .into());
+                }
+            };
+            if lengths.is_some_and(|(old, new)| old == 0 || old != new) {
                 return Err(format!(
-                    "parameter {name:?}: save supports changed scalars only; file not saved"
+                    "parameter {name:?}: array length changes are not supported; file not saved"
                 )
                 .into());
             }
