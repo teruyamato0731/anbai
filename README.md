@@ -163,7 +163,9 @@ scalars must use the preview subset (canonical decimal, boolean, or
 same-style single-line quoted strings). Nonempty boolean, integer, double and
 string arrays of unchanged length can also be saved: only the changed elements'
 scalar spans are replaced, preserving surrounding YAML, comments and quoting
-style in both flow and block sequences. Array length changes, empty arrays,
+style in both flow and block sequences. Changed elements must use the same
+scalar subset as above (including quoted strings); unchanged elements need
+not be rewritten. Array length changes, empty arrays,
 byte arrays, new parameters and type changes are not supported. The native
 parser must reproduce all desired typed values, including signed zero and
 unchanged parameters and other exact nodes.

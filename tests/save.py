@@ -176,6 +176,7 @@ def test():
             (source.replace(b"gain: 1.25 #", b"gain: 1 #"), "type mismatch"),
             (source.replace(b"unchanged: [1, 2]", b"unchanged: [1, 3, 4]"), "array length changes"),
             (source.replace(b"gains: [0.0, 1.5, 0.25]", b"gains: [0.0, 1.5, 2.5e-1]"), "canonical decimal"),
+            (source.replace(b"labels: ['old',", b"labels: [old,"), "unsupported changed source form"),
             (source.replace(b"limit: 1", b"missing: 1"), "missing on node"),
             (source.replace(b"gain: 1.25 #", b"gain: 1.25e0 #"), "canonical decimal"),
         ):
@@ -183,6 +184,7 @@ def test():
             result = run("save", path, TARGET, "--yes", success=False)
             assert reason in result.stderr, result
             assert path.read_bytes() == bad
+            assert run("fetch", TARGET).stdout == before
         path.write_bytes(source)
         link = path.with_name("link.yaml")
         link.symlink_to(path)

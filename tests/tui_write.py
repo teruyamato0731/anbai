@@ -275,7 +275,7 @@ def test(directory):
         term.press(b"a")
         term.wait(b"No changes", b"no write")
 
-        # Save changes only existing scalars and does not touch live values.
+        # Save existing scalar changes without touching live values.
         external.write_bytes(source.replace(b"gain: 2.0", b"gain: 3.0").replace(b'"new"', b'"other"'))
         assert "applied 2 parameter(s)" in cli("apply", external, TARGET, "-y")
         live = cli("fetch", TARGET)
