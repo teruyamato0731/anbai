@@ -15,8 +15,10 @@ use ratatui::{
     widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
+    env,
     io::{self, IsTerminal},
-    path::Path,
+    path::{self, Path},
+    process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread::{self, JoinHandle},
     time::Duration,
@@ -31,6 +33,7 @@ type Snapshot = std::result::Result<Vec<ComparisonRow>, String>;
 enum Action {
     None,
     Refresh,
+    Edit,
     Prepare(Direction),
     Execute,
     Quit,
@@ -240,13 +243,14 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
+        (if wide { "e: edit" } else { "e" }, Style::default()),
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
     ];
     let items = if wide {
         &items[..]
     } else {
-        &items[..items.len() - 2]
+        &items[..items.len() - 3]
     };
     let mut spans = Vec::new();
     let mut used = 0;
@@ -548,6 +552,11 @@ impl App {
             KeyCode::Char('r') if key.kind == KeyEventKind::Press && self.busy.is_none() => {
                 return Action::Refresh;
             }
+            KeyCode::Char('e')
+                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
+            {
+                return Action::Edit;
+            }
             KeyCode::Char('a') | KeyCode::Char('s')
                 if key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
@@ -579,7 +588,10 @@ impl App {
                     .wrap(Wrap { trim: false }),
                 body,
             );
-            frame.render_widget(Paragraph::new("r: refresh | q: quit | ?: help"), footer);
+            frame.render_widget(
+                Paragraph::new("r: refresh | q: quit | e: edit | ?: help"),
+                footer,
+            );
             return;
         }
         // Reading replaces only the footer; do not resize the table to show
@@ -725,7 +737,7 @@ impl App {
                 Span::raw(" | q: quit"),
             ])
         } else if self.must_refresh || !self.has_snapshot {
-            Line::raw("r: refresh | q: quit | ?: help")
+            Line::raw("r: refresh | q: quit | e: edit | ?: help")
         } else {
             shortcut_line(area.width, self.differences_only)
         };
@@ -810,6 +822,7 @@ d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 Enter    Parameter details\n\
+e        Edit YAML in external editor\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
 Enter/y  Confirm\n\
@@ -1102,77 +1115,125 @@ fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
     Some(job)
 }
 
+enum SessionExit {
+    Quit,
+    Edit,
+}
+
+fn open_editor(file: &Path) -> String {
+    let result = (|| {
+        let file = path::absolute(file)?;
+        let mut command = env::var_os("VISUAL")
+            .filter(|value| !value.is_empty())
+            .or_else(|| env::var_os("EDITOR").filter(|value| !value.is_empty()))
+            .unwrap_or_else(|| "vi".into());
+        // The user-configured editor command may include flags. Pass the file
+        // as a separate shell argument, never interpolate its path into code.
+        command.push(" \"$1\"");
+        Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .arg("anbai-editor")
+            .arg(file)
+            .status()
+    })();
+    match result {
+        Ok(status) if status.success() => "Editor closed".into(),
+        Ok(status) => format!("Editor exited ({status})"),
+        Err(error) => format!("Editor could not start: {error}"),
+    }
+}
+
 pub(super) fn run(path: &Path, target: &str) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI requires a terminal".into());
     }
     let mut app = App::new();
     let mut pending = None;
-    let result: io::Result<()> = ratatui::run(|terminal| {
-        start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
-        loop {
-            let completed = poll_work(&mut app, &mut pending);
-            if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
-                // Discard key events already queued during preparation, before
-                // showing the confirm screen. A quit remains a safe action.
+    let mut editor_notice = None;
+    let result: io::Result<()> = loop {
+        let session: io::Result<SessionExit> = ratatui::run(|terminal| {
+            // Do not reuse editor keystrokes as TUI shortcuts.
+            if editor_notice.is_some() {
                 while event::poll(Duration::ZERO)? {
-                    if let Event::Key(key) = event::read()?
-                        && quit_key(key)
-                    {
-                        return Ok(());
-                    }
+                    event::read()?;
                 }
             }
-            if completed == Some(Job::Execute) && app.error.is_none() {
-                // Refresh the comparison once, without clearing the terminal or repeating the write.
-                start_work(
-                    &mut app,
-                    &mut pending,
-                    Job::RefreshAfterWrite,
-                    path,
-                    target,
-                    None,
-                );
-            }
-            terminal.draw(|frame| app.render(frame, target, path))?;
-            if event::poll(Duration::from_millis(100))? {
-                if let Event::Key(key) = event::read()? {
-                    let size = terminal.size()?;
-                    if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
-                        app.can_confirm = false;
-                    }
-                    match app.handle(key) {
-                        Action::Quit => return Ok(()),
-                        Action::Refresh => {
-                            start_work(&mut app, &mut pending, Job::Refresh, path, target, None)
+            start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
+            app.notice = editor_notice.take();
+            loop {
+                let completed = poll_work(&mut app, &mut pending);
+                if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
+                    // Discard key events already queued during preparation, before
+                    // showing the confirm screen. A quit remains a safe action.
+                    while event::poll(Duration::ZERO)? {
+                        if let Event::Key(key) = event::read()?
+                            && quit_key(key)
+                        {
+                            return Ok(SessionExit::Quit);
                         }
-                        Action::Prepare(direction) => start_work(
-                            &mut app,
-                            &mut pending,
-                            Job::Prepare(direction),
-                            path,
-                            target,
-                            None,
-                        ),
-                        Action::Execute => {
-                            if let Some(preview) = app.preview.take() {
-                                app.can_confirm = false;
-                                start_work(
-                                    &mut app,
-                                    &mut pending,
-                                    Job::Execute,
-                                    path,
-                                    target,
-                                    Some(preview.plan),
-                                );
+                    }
+                }
+                if completed == Some(Job::Execute) && app.error.is_none() {
+                    // Refresh the comparison once, without clearing the terminal or repeating the write.
+                    start_work(
+                        &mut app,
+                        &mut pending,
+                        Job::RefreshAfterWrite,
+                        path,
+                        target,
+                        None,
+                    );
+                }
+                terminal.draw(|frame| app.render(frame, target, path))?;
+                if event::poll(Duration::from_millis(100))? {
+                    if let Event::Key(key) = event::read()? {
+                        let size = terminal.size()?;
+                        if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
+                            app.can_confirm = false;
+                        }
+                        match app.handle(key) {
+                            Action::Quit => return Ok(SessionExit::Quit),
+                            Action::Edit => return Ok(SessionExit::Edit),
+                            Action::Refresh => {
+                                start_work(&mut app, &mut pending, Job::Refresh, path, target, None)
                             }
+                            Action::Prepare(direction) => start_work(
+                                &mut app,
+                                &mut pending,
+                                Job::Prepare(direction),
+                                path,
+                                target,
+                                None,
+                            ),
+                            Action::Execute => {
+                                if let Some(preview) = app.preview.take() {
+                                    app.can_confirm = false;
+                                    start_work(
+                                        &mut app,
+                                        &mut pending,
+                                        Job::Execute,
+                                        path,
+                                        target,
+                                        Some(preview.plan),
+                                    );
+                                }
+                            }
+                            Action::None => {}
                         }
-                        Action::None => {}
                     }
                 }
             }
+        });
+        match session {
+            Ok(SessionExit::Quit) => break Ok(()),
+            Ok(SessionExit::Edit) => {
+                // The session restored the terminal; no worker or write is active.
+                editor_notice = Some(open_editor(path));
+            }
+            Err(error) => break Err(error),
         }
-    });
+    };
     // Restore the terminal before joining any bounded in-flight work.
     if let Some(worker) = pending {
         let job = worker.job;
@@ -1333,6 +1394,7 @@ mod tests {
             KeyCode::Char('y'),
             KeyCode::Char('n'),
             KeyCode::Char('d'),
+            KeyCode::Char('e'),
         ] {
             assert!(app.handle(key(code)) == Action::None);
         }
@@ -1382,6 +1444,7 @@ mod tests {
         let mut app = App::new();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
+        assert!(app.handle(key(KeyCode::Char('e'))) == Action::Edit);
         app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
         assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
@@ -1391,6 +1454,7 @@ mod tests {
         assert!(app.handle(key(KeyCode::Esc)) == Action::None);
         assert!(app.panel.is_none());
         app.busy = Some(Job::Execute);
+        assert!(app.handle(key(KeyCode::Char('e'))) == Action::None);
         assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
         app.finish_execute(Err("write outcome unknown".into()));
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
