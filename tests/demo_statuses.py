@@ -59,8 +59,8 @@ def demo():
             "enabled": ("same", "="),
             "gain": ("different", "*"),
             "label": ("type_mismatch", "!"),
-            "old_setting": ("file_only", "<"),
-            "use_sim_time": ("live_only", ">"),
+            "old_setting": ("file_only", "↑"),
+            "use_sim_time": ("live_only", "↓"),
         }
         rows = [row.split() for row in text.splitlines()]
         return "a: apply" in text.lower() and all(
