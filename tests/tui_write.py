@@ -200,11 +200,18 @@ def test(directory):
         term.wait(b"2 parameter(s)", b"gain", b"label")
         term.press(b"\r")
         assert cli("fetch", TARGET) == before
-        # Confirmation is disabled when the preview cannot be displayed.
+        # The preview is readable in a low VS Code terminal; true tiny
+        # viewports still disable confirmation.
         term.resize(40, 10)
+        term.wait(b"CONFIRM", b"confirm write")
+        term.press(b"j")
+        term.press(b"k")
+        term.resize(28, 7)
         term.wait(b"terminal too small")
         term.press(b"y")
         assert cli("fetch", TARGET) == before
+        term.resize(40, 10)
+        term.wait(b"CONFIRM", b"Apply:")
         term.resize(110, 26)
         term.wait(b"CONFIRM", b"Apply:")
         term.press(b"n")
