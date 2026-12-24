@@ -19,9 +19,12 @@ def main():
     node.declare_parameter("calibration.velocity_samples", list(range(1001, 1017)))
     drive = Node("drive", namespace="/anbai_demo")
     drive.declare_parameter("wheel_radius", 0.08)
+    sensors = Node("sensors", namespace="/anbai_demo")
+    sensors.declare_parameter("scan_rate", 8.0)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     executor.add_node(drive)
+    executor.add_node(sensors)
     print("ANBAI_DEMO_READY /anbai_demo/controller", flush=True)
     try:
         executor.spin()
@@ -31,6 +34,7 @@ def main():
         executor.shutdown()
         node.destroy_node()
         drive.destroy_node()
+        sensors.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 

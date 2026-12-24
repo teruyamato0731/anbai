@@ -9,15 +9,17 @@ use crate::{
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Cell, List, ListState, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{
+        Block, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
+    },
 };
 use std::{
     env,
     io::{self, IsTerminal},
-    path::{self, Path},
+    path::{self, Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread::{self, JoinHandle},
@@ -34,7 +36,6 @@ enum Action {
     None,
     Refresh,
     Edit,
-    SelectNode,
     Prepare(Direction),
     Execute,
     Quit,
@@ -229,7 +230,7 @@ fn compact_types(entry: &ComparisonRow) -> String {
     }
 }
 
-fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
+fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'static> {
     let wide = width >= 70;
     let separator = if wide { " | " } else { " " };
     let filter = if differences_only {
@@ -237,23 +238,26 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
     } else {
         "d: All"
     };
-    let items = [
+    let mut items = vec![
         ("a: apply", direction_style(Direction::Apply)),
         ("s: save", direction_style(Direction::Save)),
+    ];
+    if navigation {
+        items.push((
+            if wide { "1/2/3: panel" } else { "1/2/3" },
+            Style::default(),
+        ));
+        items.push(("Tab", Style::default()));
+    }
+    items.extend([
         (filter, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
-        (if wide { "Tab: node" } else { "Tab" }, Style::default()),
         (if wide { "e: edit" } else { "e" }, Style::default()),
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
-    ];
-    let items = if wide {
-        &items[..]
-    } else {
-        &items[..items.len() - 4]
-    };
+    ]);
     let mut spans = Vec::new();
     let mut used = 0;
     for (index, &(label, style)) in items.iter().enumerate() {
@@ -309,6 +313,7 @@ struct App {
     must_refresh: bool,
     can_confirm: bool,
     show_target: bool,
+    parameter_focus: bool,
 }
 
 impl App {
@@ -326,6 +331,7 @@ impl App {
             must_refresh: false,
             can_confirm: false,
             show_target: false,
+            parameter_focus: true,
         }
     }
 
@@ -556,11 +562,6 @@ impl App {
             KeyCode::Char('r') if key.kind == KeyEventKind::Press && self.busy.is_none() => {
                 return Action::Refresh;
             }
-            KeyCode::Tab
-                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
-            {
-                return Action::SelectNode;
-            }
             KeyCode::Char('e')
                 if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
             {
@@ -585,14 +586,20 @@ impl App {
         Action::None
     }
 
-    fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path) {
-        let area = frame.area();
+    fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path, area: Rect) {
         let narrow = area.width < 48;
         let area = if self.show_target && (narrow || area.height < 10) {
             let [node, rest] =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
             frame.render_widget(
-                Paragraph::new(target).style(Style::default().fg(LIVE_COLOR)),
+                Paragraph::new(format!(
+                    "{target} | {}",
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .escape_debug()
+                ))
+                .style(Style::default().fg(LIVE_COLOR)),
                 node,
             );
             rest
@@ -609,7 +616,7 @@ impl App {
                 body,
             );
             frame.render_widget(
-                Paragraph::new("r: refresh | q: quit | Tab: node | e: edit | ?: help"),
+                Paragraph::new("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"),
                 footer,
             );
             return;
@@ -704,12 +711,14 @@ impl App {
         .style(Style::default().add_modifier(Modifier::BOLD));
         let mut table = Table::new(rows, widths)
             .header(header)
-            .row_highlight_style(
+            .row_highlight_style(if self.parameter_focus {
                 Style::default()
                     .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("> ");
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            })
+            .highlight_symbol(if self.parameter_focus { "> " } else { "  " });
         if !narrow && area.height >= 10 {
             let filter = if self.differences_only {
                 "Differences only"
@@ -719,12 +728,25 @@ impl App {
             let selected = self.selection.selected().map_or(0, |index| index + 1);
             let block = Block::bordered()
                 .title_top(padded_title(Line::from(Span::styled(
-                    format!("{filter} ({}) | {target} <-> {path:?}", entries.len()),
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
+                    format!(
+                        "{}{filter} ({}) | {target} <-> {path:?}",
+                        if self.show_target { "[3] " } else { "" },
+                        entries.len()
+                    ),
+                    if self.parameter_focus {
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    },
                 ))))
-                .title_bottom(bottom_position(format!("{selected} of {}", entries.len())));
+                .title_bottom(bottom_position(format!("{selected} of {}", entries.len())))
+                .border_style(if self.show_target && self.parameter_focus {
+                    Style::default().fg(Color::Green)
+                } else {
+                    Style::default()
+                });
             table = table.block(block);
         }
         frame.render_stateful_widget(table, table_area, &mut self.selection);
@@ -757,9 +779,9 @@ impl App {
                 Span::raw(" | q: quit"),
             ])
         } else if self.must_refresh || !self.has_snapshot {
-            Line::raw("r: refresh | q: quit | Tab: node | e: edit | ?: help")
+            Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
         } else {
-            shortcut_line(area.width, self.differences_only)
+            shortcut_line(area.width, self.differences_only, self.show_target)
         };
         frame.render_widget(Paragraph::new(controls), footer);
     }
@@ -831,7 +853,7 @@ impl App {
             }
             return;
         }
-        self.render_comparison(frame, target, path);
+        self.render_comparison(frame, target, path, area);
     }
 }
 
@@ -841,8 +863,9 @@ s        Save: File <- Live\n\
 d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
-Enter    Parameter details\n\
-Tab      Select node in YAML\n\
+Enter    Select item / parameter details\n\
+1/2/3    Files / Nodes / Parameters\n\
+Tab      Cycle panels\n\
 e        Edit YAML in external editor\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
@@ -1139,7 +1162,6 @@ fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
 enum SessionExit {
     Quit,
     Edit,
-    SelectNode,
 }
 
 fn open_editor(file: &Path) -> String {
@@ -1166,120 +1188,337 @@ fn open_editor(file: &Path) -> String {
     }
 }
 
-enum NodeSelection {
-    Chosen(String),
-    Back,
-    Quit,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Files,
+    Nodes,
+    Parameters,
 }
 
-fn choose_node(path: &Path, current: Option<&str>) -> Result<NodeSelection> {
-    let names = preview::node_names(path)?;
-    let mut selected = ListState::default();
-    selected.select(Some(
-        current
-            .and_then(|name| names.iter().position(|candidate| candidate == name))
-            .unwrap_or(0),
-    ));
-    let result: io::Result<NodeSelection> = ratatui::run(|terminal| {
-        loop {
-            terminal.draw(|frame| {
-                let area = frame.area();
-                if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-                    frame.render_widget(
-                        Paragraph::new("terminal too small\nEsc: back | q: quit"),
-                        area,
-                    );
-                    return;
+struct Workspace {
+    files: Vec<PathBuf>,
+    nodes: Vec<String>,
+    file_index: usize,
+    target: String,
+    file_cursor: ListState,
+    node_cursor: ListState,
+    focus: Focus,
+    navigation_error: Option<String>,
+}
+
+impl Workspace {
+    fn new(files: &[&str], target: Option<&str>) -> Result<Self> {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let first = files.first().ok_or("no YAML file")?;
+        let mut nodes = match preview::node_names(first) {
+            Ok(nodes) => nodes,
+            Err(_) if target.is_some() => vec![],
+            Err(error) => return Err(error),
+        };
+        let name = match target {
+            Some(name) => {
+                if !nodes.iter().any(|node| node == name) {
+                    nodes.push(name.to_owned());
+                    nodes.sort();
                 }
-                let [heading, rows, footer] = Layout::vertical([
-                    Constraint::Length(1),
-                    Constraint::Min(2),
-                    Constraint::Length(1),
-                ])
-                .areas(area);
-                frame.render_widget(
-                    Paragraph::new("Select node (YAML)").style(
-                        Style::default()
-                            .fg(Color::Green)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    heading,
-                );
-                let list = List::new(names.iter().map(String::as_str))
-                    .highlight_style(Style::default().bg(Color::DarkGray))
-                    .highlight_symbol("> ");
-                frame.render_stateful_widget(list, rows, &mut selected);
-                frame.render_widget(Paragraph::new("Enter:select Esc:back q:quit"), footer);
-            })?;
-            if let Event::Key(key) = event::read()? {
-                if quit_key(key) {
-                    return Ok(NodeSelection::Quit);
-                }
-                if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                    continue;
-                }
-                if key.code == KeyCode::Esc {
-                    return Ok(NodeSelection::Back);
-                }
-                let size = terminal.size()?;
-                if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
-                    continue;
-                }
-                let index = selected.selected().unwrap_or(0);
-                match key.code {
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        selected.select(Some((index + 1).min(names.len() - 1)));
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        selected.select(Some(index.saturating_sub(1)));
-                    }
-                    KeyCode::Enter
-                        if key.kind == KeyEventKind::Press
-                            && key.modifiers == KeyModifiers::NONE =>
-                    {
-                        return Ok(NodeSelection::Chosen(names[index].clone()));
-                    }
-                    _ => {}
-                }
+                name.to_owned()
+            }
+            None => nodes.first().ok_or("no selectable node")?.clone(),
+        };
+        let mut workspace = Self {
+            files,
+            nodes,
+            file_index: 0,
+            target: name,
+            file_cursor: ListState::default(),
+            node_cursor: ListState::default(),
+            focus: if target.is_some() {
+                Focus::Parameters
+            } else {
+                Focus::Nodes
+            },
+            navigation_error: None,
+        };
+        workspace.reset_cursors();
+        if !workspace.has_navigation() {
+            workspace.focus = Focus::Parameters;
+        }
+        Ok(workspace)
+    }
+
+    fn has_navigation(&self) -> bool {
+        self.files.len() > 1 || self.nodes.len() > 1
+    }
+
+    fn path(&self) -> &Path {
+        &self.files[self.file_index]
+    }
+
+    fn reset_cursors(&mut self) {
+        self.file_cursor.select(Some(self.file_index));
+        self.node_cursor
+            .select(self.nodes.iter().position(|node| node == &self.target));
+    }
+
+    fn refresh_nodes(&mut self) {
+        // Do not discard the current target merely because an editor removed it.
+        // Its next comparison will fail closed until another target is selected.
+        if let Ok(mut nodes) = preview::node_names(self.path()) {
+            if !nodes.contains(&self.target) {
+                nodes.push(self.target.clone());
+                nodes.sort();
+            }
+            self.nodes = nodes;
+            self.reset_cursors();
+        }
+    }
+
+    fn cycle(&mut self, backwards: bool) {
+        let panels: &[Focus] = if self.files.len() > 1 {
+            &[Focus::Files, Focus::Nodes, Focus::Parameters]
+        } else if self.nodes.len() > 1 {
+            &[Focus::Nodes, Focus::Parameters]
+        } else {
+            &[Focus::Parameters]
+        };
+        let index = panels
+            .iter()
+            .position(|focus| *focus == self.focus)
+            .unwrap_or(0);
+        self.focus = panels[if backwards {
+            (index + panels.len() - 1) % panels.len()
+        } else {
+            (index + 1) % panels.len()
+        }];
+    }
+
+    fn focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.reset_cursors();
+        self.navigation_error = None;
+    }
+
+    // A cursor move is read-only. Only Enter changes the active pair.
+    // Return true when a new snapshot must be obtained.
+    fn select_file(&mut self) -> bool {
+        let index = self.file_cursor.selected().unwrap_or(self.file_index);
+        match preview::node_names(&self.files[index]) {
+            Ok(nodes) if !nodes.is_empty() => {
+                let changed_file = index != self.file_index;
+                let target = if !changed_file && nodes.contains(&self.target) {
+                    self.target.clone()
+                } else {
+                    nodes[0].clone()
+                };
+                let changed = changed_file || self.target != target;
+                self.file_index = index;
+                self.nodes = nodes;
+                self.target = target;
+                self.focus(if self.nodes.len() > 1 {
+                    Focus::Nodes
+                } else {
+                    Focus::Parameters
+                });
+                changed
+            }
+            Ok(_) => {
+                self.navigation_error = Some("No selectable node".into());
+                false
+            }
+            Err(error) => {
+                self.navigation_error = Some(format!("Cannot read file: {error}"));
+                false
             }
         }
-    });
-    Ok(result?)
+    }
+
+    fn select_node(&mut self) -> bool {
+        let Some(name) = self.node_cursor.selected().and_then(|i| self.nodes.get(i)) else {
+            return false;
+        };
+        let changed = self.target != *name;
+        self.target = name.clone();
+        self.focus(Focus::Parameters);
+        changed
+    }
+
+    fn move_cursor(&mut self, down: bool) {
+        let (state, count) = match self.focus {
+            Focus::Files => (&mut self.file_cursor, self.files.len()),
+            Focus::Nodes => (&mut self.node_cursor, self.nodes.len()),
+            Focus::Parameters => return,
+        };
+        let index = state.selected().unwrap_or(0);
+        state.select((count > 0).then_some(if down {
+            (index + 1).min(count.saturating_sub(1))
+        } else {
+            index.saturating_sub(1)
+        }));
+    }
+
+    fn file_labels(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|file| {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                let duplicate = self
+                    .files
+                    .iter()
+                    .filter(|candidate| candidate.file_name() == Some(name))
+                    .count()
+                    > 1;
+                if duplicate {
+                    file.to_string_lossy()
+                } else {
+                    name.to_string_lossy()
+                }
+                .escape_debug()
+                .to_string()
+            })
+            .collect()
+    }
+
+    fn navigation_panel(&mut self, frame: &mut Frame, area: Rect, which: Focus) {
+        let labels = if which == Focus::Files {
+            self.file_labels()
+        } else {
+            self.nodes.clone()
+        };
+        let (title, state, active) = match which {
+            Focus::Files => ("[1] Files", &mut self.file_cursor, Some(self.file_index)),
+            Focus::Nodes => (
+                "[2] Nodes",
+                &mut self.node_cursor,
+                self.nodes.iter().position(|node| node == &self.target),
+            ),
+            Focus::Parameters => unreachable!(),
+        };
+        let items = labels.into_iter().enumerate().map(|(index, label)| {
+            let marker = if Some(index) == active { "* " } else { "  " };
+            ListItem::new(format!("{marker}{label}"))
+        });
+        let focused = self.focus == which;
+        let style = if focused {
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let list = List::new(items)
+            .block(
+                Block::bordered()
+                    .title_top(padded_title(Line::styled(title, style)))
+                    .border_style(style),
+            )
+            .highlight_style(if focused {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            })
+            .highlight_symbol(if focused { "> " } else { "  " });
+        frame.render_stateful_widget(list, area, state);
+    }
+
+    fn render(&mut self, frame: &mut Frame, app: &mut App) {
+        let area = frame.area();
+        if area.width < MIN_WIDTH
+            || area.height < MIN_HEIGHT
+            || app.preview.is_some()
+            || app.panel.is_some()
+            || matches!(app.busy, Some(Job::Execute | Job::RefreshAfterWrite))
+        {
+            app.render(frame, &self.target, self.path());
+            return;
+        }
+        app.can_confirm = false;
+        app.show_target = self.has_navigation();
+        app.parameter_focus = self.focus == Focus::Parameters;
+        if !self.has_navigation() {
+            app.render(frame, &self.target, self.path());
+            return;
+        }
+        let wide = area.width >= 100 && area.height >= 10;
+        if wide {
+            let [navigation, comparison] =
+                Layout::horizontal([Constraint::Percentage(27), Constraint::Fill(1)]).areas(area);
+            if self.files.len() > 1 {
+                let [files, nodes] =
+                    Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)])
+                        .areas(navigation);
+                self.navigation_panel(frame, files, Focus::Files);
+                self.navigation_panel(frame, nodes, Focus::Nodes);
+            } else {
+                self.navigation_panel(frame, navigation, Focus::Nodes);
+            }
+            app.render_comparison(frame, &self.target, self.path(), comparison);
+            if self.focus != Focus::Parameters && app.busy.is_none() {
+                let footer = Rect::new(comparison.x, comparison.bottom() - 1, comparison.width, 1);
+                let text = self
+                    .navigation_error
+                    .as_deref()
+                    .unwrap_or("Enter: select | 1/2/3: panel | Tab | q: quit");
+                frame.render_widget(Clear, footer);
+                frame.render_widget(
+                    Paragraph::new(text.escape_debug().to_string()).style(Style::default().fg(
+                        if self.navigation_error.is_some() {
+                            Color::Red
+                        } else {
+                            Color::Green
+                        },
+                    )),
+                    footer,
+                );
+            }
+        } else if self.focus == Focus::Parameters {
+            app.render_comparison(frame, &self.target, self.path(), area);
+        } else {
+            let [body, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+            self.navigation_panel(frame, body, self.focus);
+            let text = if app.busy.is_some() {
+                app.state_label()
+            } else {
+                self.navigation_error
+                    .as_deref()
+                    .unwrap_or("Enter: select  1/2/3  Tab  q")
+                    .to_owned()
+            };
+            frame.render_widget(Paragraph::new(text.escape_debug().to_string()), footer);
+        }
+    }
 }
 
-pub(super) fn run(path: &Path, target: Option<&str>) -> Result<()> {
+pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI requires a terminal".into());
     }
-    let mut from_picker = target.is_none();
-    let mut target = match target {
-        Some(name) => name.to_owned(),
-        None => match choose_node(path, None)? {
-            NodeSelection::Chosen(name) => name,
-            NodeSelection::Back | NodeSelection::Quit => return Ok(()),
-        },
-    };
+    let mut workspace = Workspace::new(files, target)?;
     let mut app = App::new();
-    app.show_target = from_picker;
     let mut pending = None;
     let mut editor_notice = None;
     let result: io::Result<()> = loop {
         let session: io::Result<SessionExit> = ratatui::run(|terminal| {
-            // Do not reuse editor keystrokes as TUI shortcuts.
-            if editor_notice.is_some() || from_picker {
+            if editor_notice.is_some() {
                 while event::poll(Duration::ZERO)? {
                     event::read()?;
                 }
+                workspace.refresh_nodes();
             }
-            from_picker = false;
-            let target = target.as_str();
-            start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
+            start_work(
+                &mut app,
+                &mut pending,
+                Job::Refresh,
+                workspace.path(),
+                &workspace.target,
+                None,
+            );
             app.notice = editor_notice.take();
             loop {
                 let completed = poll_work(&mut app, &mut pending);
                 if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
-                    // Discard key events already queued during preparation, before
-                    // showing the confirm screen. A quit remains a safe action.
                     while event::poll(Duration::ZERO)? {
                         if let Event::Key(key) = event::read()?
                             && quit_key(key)
@@ -1289,36 +1528,119 @@ pub(super) fn run(path: &Path, target: Option<&str>) -> Result<()> {
                     }
                 }
                 if completed == Some(Job::Execute) && app.error.is_none() {
-                    // Refresh the comparison once, without clearing the terminal or repeating the write.
                     start_work(
                         &mut app,
                         &mut pending,
                         Job::RefreshAfterWrite,
-                        path,
-                        target,
+                        workspace.path(),
+                        &workspace.target,
                         None,
                     );
                 }
-                terminal.draw(|frame| app.render(frame, target, path))?;
+                terminal.draw(|frame| workspace.render(frame, &mut app))?;
                 if event::poll(Duration::from_millis(100))? {
                     if let Event::Key(key) = event::read()? {
                         let size = terminal.size()?;
-                        if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
+                        let usable = size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT;
+                        if !usable {
                             app.can_confirm = false;
+                        }
+                        // Navigation never runs during a modal or a worker. In particular,
+                        // a confirmed plan cannot outlive a change of active file/node.
+                        if app.busy.is_none()
+                            && app.preview.is_none()
+                            && app.panel.is_none()
+                            && !quit_key(key)
+                        {
+                            let press = key.kind == KeyEventKind::Press;
+                            let normal = key.modifiers == KeyModifiers::NONE;
+                            if usable && press {
+                                let focus = match key.code {
+                                    KeyCode::Char('1') if normal && workspace.files.len() > 1 => {
+                                        Some(Focus::Files)
+                                    }
+                                    KeyCode::Char('2') if normal && workspace.has_navigation() => {
+                                        Some(Focus::Nodes)
+                                    }
+                                    KeyCode::Char('3') | KeyCode::Esc if normal => {
+                                        Some(Focus::Parameters)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(focus) = focus {
+                                    workspace.focus(focus);
+                                    continue;
+                                }
+                                if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                                    workspace.cycle(
+                                        key.code == KeyCode::BackTab
+                                            || key.modifiers.contains(KeyModifiers::SHIFT),
+                                    );
+                                    workspace.reset_cursors();
+                                    continue;
+                                }
+                            }
+                            if workspace.focus != Focus::Parameters
+                                && key.code != KeyCode::Char('?')
+                            {
+                                if usable
+                                    && normal
+                                    && matches!(
+                                        key.kind,
+                                        KeyEventKind::Press | KeyEventKind::Repeat
+                                    )
+                                {
+                                    match key.code {
+                                        KeyCode::Down | KeyCode::Char('j') => {
+                                            workspace.move_cursor(true)
+                                        }
+                                        KeyCode::Up | KeyCode::Char('k') => {
+                                            workspace.move_cursor(false)
+                                        }
+                                        KeyCode::Enter if press => {
+                                            let changed = match workspace.focus {
+                                                Focus::Files => workspace.select_file(),
+                                                Focus::Nodes => workspace.select_node(),
+                                                Focus::Parameters => unreachable!(),
+                                            };
+                                            if changed {
+                                                app = App::new();
+                                                start_work(
+                                                    &mut app,
+                                                    &mut pending,
+                                                    Job::Refresh,
+                                                    workspace.path(),
+                                                    &workspace.target,
+                                                    None,
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                continue;
+                            }
                         }
                         match app.handle(key) {
                             Action::Quit => return Ok(SessionExit::Quit),
                             Action::Edit => return Ok(SessionExit::Edit),
-                            Action::SelectNode => return Ok(SessionExit::SelectNode),
                             Action::Refresh => {
-                                start_work(&mut app, &mut pending, Job::Refresh, path, target, None)
+                                workspace.refresh_nodes();
+                                start_work(
+                                    &mut app,
+                                    &mut pending,
+                                    Job::Refresh,
+                                    workspace.path(),
+                                    &workspace.target,
+                                    None,
+                                )
                             }
                             Action::Prepare(direction) => start_work(
                                 &mut app,
                                 &mut pending,
                                 Job::Prepare(direction),
-                                path,
-                                target,
+                                workspace.path(),
+                                &workspace.target,
                                 None,
                             ),
                             Action::Execute => {
@@ -1328,8 +1650,8 @@ pub(super) fn run(path: &Path, target: Option<&str>) -> Result<()> {
                                         &mut app,
                                         &mut pending,
                                         Job::Execute,
-                                        path,
-                                        target,
+                                        workspace.path(),
+                                        &workspace.target,
                                         Some(preview.plan),
                                     );
                                 }
@@ -1343,24 +1665,7 @@ pub(super) fn run(path: &Path, target: Option<&str>) -> Result<()> {
         match session {
             Ok(SessionExit::Quit) => break Ok(()),
             Ok(SessionExit::Edit) => {
-                // The session restored the terminal; no worker or write is active.
-                editor_notice = Some(open_editor(path));
-            }
-            Ok(SessionExit::SelectNode) => {
-                // Never carry a snapshot or prepared plan across different nodes.
-                match choose_node(path, Some(&target)) {
-                    Ok(NodeSelection::Chosen(name)) => {
-                        if target != name {
-                            target = name;
-                            app = App::new();
-                        }
-                        app.show_target = true;
-                    }
-                    Ok(NodeSelection::Back) => {}
-                    Ok(NodeSelection::Quit) => break Ok(()),
-                    Err(error) => editor_notice = Some(format!("Node selection failed: {error}")),
-                }
-                from_picker = true;
+                editor_notice = Some(open_editor(workspace.path()));
             }
             Err(error) => break Err(error),
         }
@@ -1425,6 +1730,73 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn workspace_panels_keep_active_pair_and_fit_compact_view() {
+        let mut workspace = Workspace {
+            files: vec![PathBuf::from("robot.yaml"), PathBuf::from("drive.yaml")],
+            nodes: vec!["/robot/controller".into(), "/robot/drive".into()],
+            file_index: 0,
+            target: "/robot/controller".into(),
+            file_cursor: ListState::default(),
+            node_cursor: ListState::default(),
+            focus: Focus::Parameters,
+            navigation_error: None,
+        };
+        workspace.reset_cursors();
+        workspace.focus(Focus::Nodes);
+        workspace.move_cursor(true);
+        assert_eq!(workspace.target, "/robot/controller");
+        workspace.focus(Focus::Parameters);
+        assert_eq!(workspace.node_cursor.selected(), Some(0));
+        workspace.cycle(false);
+        assert_eq!(workspace.focus, Focus::Files);
+        workspace.move_cursor(true);
+        assert_eq!(workspace.path(), Path::new("robot.yaml"));
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("gain", Status::Different)]));
+        let draw = |width, height, workspace: &mut Workspace, app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| workspace.render(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let full = draw(120, 24, &mut workspace, &mut app);
+        assert!(
+            full.contains("[1] Files")
+                && full.contains("[2] Nodes")
+                && full.contains("[3] All parameters"),
+            "{full}"
+        );
+        let compact = draw(40, 6, &mut workspace, &mut app);
+        assert!(
+            compact.contains("[1] Files")
+                && compact.contains("drive.yaml")
+                && !compact.contains("gain"),
+            "{compact}"
+        );
+        workspace.focus(Focus::Parameters);
+        let compact = draw(40, 6, &mut workspace, &mut app);
+        assert!(
+            compact.contains("/robot/controller")
+                && compact.contains("gain")
+                && !compact.contains("[1] Files"),
+            "{compact}"
+        );
+        workspace.focus(Focus::Nodes);
+        workspace.move_cursor(true);
+        assert!(workspace.select_node());
+        assert_eq!(workspace.target, "/robot/drive");
+        assert_eq!(workspace.focus, Focus::Parameters);
+        assert_eq!(workspace.path(), Path::new("robot.yaml"));
     }
 
     #[test]

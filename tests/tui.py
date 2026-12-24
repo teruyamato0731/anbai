@@ -80,7 +80,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False):
     try:
         fetch_before = fetch() if editor is not None else None
         if choose:
-            wait_for(b"Select node (YAML)", b"/other/controller", b"/test/controller")
+            wait_for(b"[2] Nodes", b"/other/controller", b"/test/controller", b"Enter: select")
             press(b"j\r")
         wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
                  b"1.0", b"1.25", b"! count", "↑ file_extra".encode(), "↓ label".encode(), b"* gain")
