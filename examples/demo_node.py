@@ -9,6 +9,7 @@ def main():
     node.declare_parameter("gain", 1.25)
     node.declare_parameter("enabled", False)
     node.declare_parameter("label", "node")
+    node.declare_parameter("retry_count", 3)
     print("ANBAI_DEMO_READY /anbai_demo/controller", flush=True)
     try:
         rclpy.spin(node)

@@ -4,3 +4,4 @@
     gain: 1.0 # example gain
     enabled: true
     label: "file"
+    retry_count: 3 # same as live

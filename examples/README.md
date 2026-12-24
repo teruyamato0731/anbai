@@ -30,7 +30,7 @@ cp examples/robot.yaml "$work/robot.yaml"
 ./target/debug/anbai tui "$work/robot.yaml" /anbai_demo/controller
 ```
 
-1. The three values differ. Press `d` to filter differences, `a` for Apply,
+1. Three values differ, while `retry_count` already agrees. Press `d` to filter differences, `a` for Apply,
    and inspect the direction and all before/after values. Try `n` to cancel.
 2. Press `a` again, `y` to confirm, wait for verification and automatic refresh. The parameters should now agree. The file has not changed.
 3. Quit with `q` (or use a third terminal with the same environment). Change
