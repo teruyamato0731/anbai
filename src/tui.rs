@@ -23,7 +23,7 @@ use std::{
 };
 
 const MIN_WIDTH: u16 = 32;
-const MIN_HEIGHT: u16 = 8;
+const MIN_HEIGHT: u16 = 5;
 
 type Snapshot = std::result::Result<Vec<ComparisonRow>, String>;
 
@@ -370,7 +370,7 @@ impl App {
         Action::None
     }
 
-    fn render_compact(&mut self, frame: &mut Frame, target: &str) {
+    fn render_compact(&mut self, frame: &mut Frame) {
         let area = frame.area();
         if self.error.is_some() {
             let [body, footer] =
@@ -385,34 +385,33 @@ impl App {
             return;
         }
         let narrow = area.width < 48;
-        let [title, status, table_area, details, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+        // A ready comparison needs no permanent title or status row.
+        // Keep transient write results and stale/read states visible.
+        let show_status = self.busy.is_some()
+            || self.notice.is_some()
+            || !self.has_snapshot
+            || self.must_refresh;
+        let show_details = narrow && (!show_status || area.height > MIN_HEIGHT);
+        let [status, table_area, details, footer] = Layout::vertical([
+            Constraint::Length(if show_status { 1 } else { 0 }),
             Constraint::Min(2),
-            Constraint::Length(if narrow { 2 } else { 0 }),
-            Constraint::Length(2),
+            Constraint::Length(if show_details { 2 } else { 0 }),
+            Constraint::Length(1),
         ])
         .areas(area);
         let filter = if self.differences_only { "Diff" } else { "All" };
-        frame.render_widget(
-            Paragraph::new(format!("anbai | {filter} | {target}")).style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            title,
-        );
-        let state_color = if self.busy.is_some() {
-            Color::Yellow
-        } else {
-            Color::Green
-        };
-        // Keep the write result visible before the snapshot-ready suffix.
-        let label = self.state_label().replace('\n', " | ");
-        frame.render_widget(
-            Paragraph::new(label).style(Style::default().fg(state_color)),
-            status,
-        );
+        if show_status {
+            let color = if self.busy.is_some() || self.must_refresh {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            let label = self.state_label().replace('\n', " | ");
+            frame.render_widget(
+                Paragraph::new(label).style(Style::default().fg(color)),
+                status,
+            );
+        }
         let rows: Vec<_> = self
             .entries()
             .iter()
@@ -470,7 +469,7 @@ impl App {
             .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
             .highlight_symbol("> ");
         frame.render_stateful_widget(table, table_area, &mut self.selection);
-        if narrow {
+        if show_details {
             if let Some(entry) = self
                 .selection
                 .selected()
@@ -492,11 +491,13 @@ impl App {
             }
         }
         let controls = if self.busy.is_some() {
-            "Reading; wait | q: quit"
-        } else if self.must_refresh || self.error.is_some() || !self.has_snapshot {
-            "r: refresh before writing\nq: quit"
+            "Reading; wait | q: quit".into()
+        } else if self.must_refresh || !self.has_snapshot {
+            "r: refresh | q: quit".into()
+        } else if narrow {
+            format!("a: apply s: save j/k d:{filter} r q")
         } else {
-            "a: apply  s: save\nj/k:row d:diff r:read q:quit"
+            format!("a: apply s: save j/k:row d:{filter} r:read q:quit")
         };
         frame.render_widget(Paragraph::new(controls), footer);
     }
@@ -511,10 +512,11 @@ impl App {
         // Keep the sync workflow on one screen until the final comparison
         // is ready. In particular, never flash pre-write rows after success.
         if let Some(job @ (Job::Prepare(_) | Job::Execute | Job::RefreshAfterWrite)) = self.busy {
+            let short = area.height < 8;
             let [title, body, footer] = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(3),
-                Constraint::Length(2),
+                Constraint::Length(if short { 1 } else { 2 }),
+                Constraint::Min(if short { 2 } else { 3 }),
+                Constraint::Length(if short { 1 } else { 2 }),
             ])
             .areas(area);
             let (heading, style, hint) = match job {
@@ -540,10 +542,13 @@ impl App {
                 Job::Refresh => unreachable!(),
             };
             frame.render_widget(Paragraph::new(heading).style(style), title);
+            let message = Paragraph::new(self.state_label()).wrap(Wrap { trim: false });
             frame.render_widget(
-                Paragraph::new(self.state_label())
-                    .block(Block::bordered())
-                    .wrap(Wrap { trim: false }),
+                if short {
+                    message
+                } else {
+                    message.block(Block::bordered())
+                },
                 body,
             );
             frame.render_widget(Paragraph::new(hint), footer);
@@ -551,28 +556,56 @@ impl App {
         }
         if let Some(preview) = &self.preview {
             self.can_confirm = true;
+            let short = area.height < 8;
             let [title, body, footer] = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(3),
-                Constraint::Length(2),
+                Constraint::Length(if short { 1 } else { 2 }),
+                Constraint::Min(if short { 2 } else { 3 }),
+                Constraint::Length(if short { 1 } else { 2 }),
             ])
             .areas(area);
-            frame.render_widget(
-                Paragraph::new(format!(
+            let heading = if short {
+                let action = match preview.plan.direction() {
+                    Direction::Apply => "Apply",
+                    Direction::Save => "Save",
+                };
+                format!("CONFIRM: {action}: {} item(s)", preview.plan.count())
+            } else {
+                format!(
                     "CONFIRM: {}\n{} parameter(s); entire plan",
                     preview.plan.direction().label(),
                     preview.plan.count()
-                ))
-                .style(direction_style(preview.plan.direction())),
+                )
+            };
+            frame.render_widget(
+                Paragraph::new(heading).style(direction_style(preview.plan.direction())),
                 title,
             );
+            let message = Paragraph::new(preview_text(preview.plan.description()))
+                .wrap(Wrap { trim: false })
+                .scroll((preview.scroll, 0));
             frame.render_widget(
-                Paragraph::new(preview_text(preview.plan.description()))
-                    .block(Block::bordered().title("Before / After"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((preview.scroll, 0)),
+                if short {
+                    message
+                } else {
+                    message.block(Block::bordered().title("Before / After"))
+                },
                 body,
             );
+            if short {
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            "y:write",
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(" n/Esc:cancel j/k:scroll"),
+                    ])),
+                    footer,
+                );
+                return;
+            }
             frame.render_widget(
                 Paragraph::new(Text::from(vec![
                     Line::from(vec![
@@ -591,7 +624,7 @@ impl App {
             return;
         }
         if area.height < 14 || area.width < 48 {
-            self.render_compact(frame, target);
+            self.render_compact(frame);
             return;
         }
         let [title, status, table_area, details, footer] = Layout::vertical([
@@ -1129,5 +1162,21 @@ mod tests {
         assert!(narrow_short.contains("F: double"));
         assert!(narrow_short.contains("a: apply"));
         assert!(!narrow_short.contains("terminal too small"));
+        let minimal = display(&mut app, 32, 5);
+        assert!(
+            minimal.lines().next().unwrap().contains("Parameter"),
+            "{minimal}"
+        );
+        assert!(minimal.contains(app.selected_name().unwrap().as_str()));
+        assert!(minimal.contains("F: double"));
+        assert!(minimal.contains("a: apply"));
+        assert!(!minimal.contains("anbai |"));
+        assert!(!minimal.contains("Snapshot ready"));
+        assert!(display(&mut app, 32, 4).contains("terminal too small"));
+        app.begin_refresh();
+        let busy = display(&mut app, 32, 5);
+        assert!(busy.contains("Refreshing"));
+        assert!(busy.contains("Reading; wait"));
+        assert!(!app.can_confirm);
     }
 }

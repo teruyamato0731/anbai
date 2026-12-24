@@ -202,16 +202,20 @@ def test(directory):
         assert cli("fetch", TARGET) == before
         # The preview is readable in a low VS Code terminal; true tiny
         # viewports still disable confirmation.
-        term.resize(40, 10)
-        term.wait(b"CONFIRM", b"confirm write")
+        term.resize(40, 5)
+        term.wait(b"CONFIRM", b"Apply:", b"y:write")
         term.press(b"j")
         term.press(b"k")
+        term.resize(40, 4)
+        term.wait(b"terminal too small")
+        term.press(b"y")
+        assert cli("fetch", TARGET) == before
         term.resize(28, 7)
         term.wait(b"terminal too small")
         term.press(b"y")
         assert cli("fetch", TARGET) == before
-        term.resize(40, 10)
-        term.wait(b"CONFIRM", b"Apply:")
+        term.resize(40, 5)
+        term.wait(b"CONFIRM", b"Apply:", b"y:write")
         term.resize(110, 26)
         term.wait(b"CONFIRM", b"Apply:")
         term.press(b"n")
