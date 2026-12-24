@@ -70,15 +70,15 @@ def tui(path, quit_key, refresh=False):
         os.write(master, key)
 
     try:
-        wait_for(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"File", b"YAML", b"Live", b"ROS",
-                 b"1.0", b"1.25", b"type_mismatch", b"file_only", b"live_only")
+        wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
+                 b"1.0", b"1.25", b"! count", "↑ file_extra".encode(), "↓ label".encode(), b"* gain")
         if refresh:
             original = path.read_bytes()
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
             path.write_bytes(modified)
             press(b"r")
             wait_for(b"Refreshing")
-            wait_for(b"Snapshot", b"ready", b"3.5", b"1.25")
+            wait_for(b"a: apply", b"s: save", b"3.5", b"1.25")
             assert b"\x1b[2J" not in transcript, "full-screen clear on refresh"
             assert path.read_bytes() == modified
             invalid = b"/**:\n  ros__parameters:\n    gain: 3.5\n"
@@ -90,7 +90,7 @@ def tui(path, quit_key, refresh=False):
             path.write_bytes(original)
             press(b"r")
             wait_for(b"Refreshing")
-            wait_for(b"Snapshot", b"ready", b"1.0", b"1.25")
+            wait_for(b"a: apply", b"s: save", b"1.0", b"1.25")
             assert path.read_bytes() == original
         press(quit_key)
         wait_for(b"\x1b[?1049l")

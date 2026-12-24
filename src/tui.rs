@@ -22,6 +22,9 @@ use std::{
     time::Duration,
 };
 
+const MIN_WIDTH: u16 = 32;
+const MIN_HEIGHT: u16 = 5;
+
 type Snapshot = std::result::Result<Vec<ComparisonRow>, String>;
 
 #[derive(PartialEq, Eq)]
@@ -43,25 +46,125 @@ enum Job {
 
 struct Preview {
     plan: Plan,
-    scroll: u16,
+    scroll: PreviewScroll,
 }
 
-fn status_style(status: Status) -> Style {
-    Style::default().fg(match status {
-        Status::Same => Color::Green,
-        Status::Different => Color::Yellow,
-        Status::TypeMismatch => Color::Red,
-        Status::FileOnly | Status::LiveOnly => Color::Cyan,
-    })
+#[derive(Default)]
+struct PreviewScroll {
+    offset: u16,
+    max: u16,
+}
+
+impl PreviewScroll {
+    fn fit(&mut self, total: usize, height: u16) {
+        // The plan is bounded to 32 KiB before display.
+        self.max = u16::try_from(total.saturating_sub(usize::from(height))).unwrap_or(u16::MAX);
+        self.offset = self.offset.min(self.max);
+    }
+
+    fn down(&mut self) {
+        self.offset = self.offset.saturating_add(1).min(self.max);
+    }
+
+    fn up(&mut self) {
+        self.offset = self.offset.saturating_sub(1);
+    }
+}
+
+const FILE_COLOR: Color = Color::LightBlue;
+const LIVE_COLOR: Color = Color::Magenta;
+
+fn status_marker(status: Status) -> (&'static str, Style) {
+    let (symbol, color) = match status {
+        Status::Same => ("=", Color::Reset),
+        Status::Different => ("*", Color::Yellow),
+        Status::TypeMismatch => ("!", Color::Red),
+        Status::FileOnly => ("↑", FILE_COLOR),
+        Status::LiveOnly => ("↓", LIVE_COLOR),
+    };
+    (
+        symbol,
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn quit_key(key: KeyEvent) -> bool {
+    matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+        && (key.code == KeyCode::Char('q')
+            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+}
+
+fn confirmation_key(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && key.modifiers == KeyModifiers::NONE
+        && matches!(key.code, KeyCode::Char('y') | KeyCode::Enter)
 }
 
 fn direction_style(direction: Direction) -> Style {
     Style::default()
         .fg(match direction {
-            Direction::Apply => Color::Cyan,
-            Direction::Save => Color::Magenta,
+            Direction::Apply => LIVE_COLOR,
+            Direction::Save => FILE_COLOR,
         })
         .add_modifier(Modifier::BOLD)
+}
+
+fn padded_title(mut title: Line<'static>) -> Line<'static> {
+    title.spans.insert(0, Span::raw("─"));
+    title
+}
+
+fn bottom_position(label: String) -> Line<'static> {
+    Line::from(vec![Span::raw(label), Span::raw("─")]).right_aligned()
+}
+
+fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<'static> {
+    let (action, arrow) = match direction {
+        Direction::Apply => ("Apply", " -> "),
+        Direction::Save => ("Save", " <- "),
+    };
+    let (file, live) = if compact {
+        ("File", "Live")
+    } else {
+        ("File YAML", "Live ROS")
+    };
+    let count = if compact {
+        format!(" ({count})")
+    } else {
+        format!(" | {count} parameter(s)")
+    };
+    Line::from(vec![
+        Span::styled(format!("CONFIRM {action}: "), direction_style(direction)),
+        Span::styled(file, Style::default().fg(FILE_COLOR)),
+        Span::raw(if compact { arrow.trim() } else { arrow }),
+        Span::styled(live, Style::default().fg(LIVE_COLOR)),
+        Span::raw(count),
+    ])
+}
+
+fn confirmation_controls(width: u16) -> Line<'static> {
+    let (confirm, cancel, scroll) = if width < 54 {
+        ("Enter/y:write", " Esc:no", " j/k:scroll")
+    } else {
+        (
+            "Enter/y: confirm write",
+            " | n/Esc: cancel",
+            " | j/k: scroll",
+        )
+    };
+    let mut spans = vec![
+        Span::styled(
+            confirm,
+            Style::default()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(cancel),
+    ];
+    if confirm.len() + cancel.len() + scroll.len() <= usize::from(width) {
+        spans.push(Span::raw(scroll));
+    }
+    Line::from(spans)
 }
 
 fn value(field: Option<&Field>) -> &str {
@@ -84,29 +187,61 @@ fn types(entry: &ComparisonRow) -> String {
     }
 }
 
-fn selected_details(entry: &ComparisonRow) -> Text<'static> {
-    Text::from(vec![
-        Line::from(vec![
-            Span::raw(format!("{}: ", entry.name.escape_debug())),
-            Span::styled(entry.status.label(), status_style(entry.status)),
-        ]),
-        Line::from(vec![
-            Span::styled("File: ", Style::default().fg(Color::Cyan)),
-            Span::raw(format!(
-                "{:<13}  {}",
-                kind(entry.file.as_ref()),
-                value(entry.file.as_ref())
-            )),
-        ]),
-        Line::from(vec![
-            Span::styled("Live: ", Style::default().fg(Color::Magenta)),
-            Span::raw(format!(
-                "{:<13}  {}",
-                kind(entry.live.as_ref()),
-                value(entry.live.as_ref())
-            )),
-        ]),
-    ])
+fn compact_kind(kind: &str) -> &str {
+    match kind {
+        "integer" => "int",
+        "integer_array" => "int[]",
+        "double_array" => "f64[]",
+        "string" => "str",
+        "string_array" => "str[]",
+        "bool_array" => "bool[]",
+        "byte_array" => "byte[]",
+        other => other,
+    }
+}
+
+fn compact_types(entry: &ComparisonRow) -> String {
+    let file = compact_kind(kind(entry.file.as_ref()));
+    let live = compact_kind(kind(entry.live.as_ref()));
+    if file == live || entry.live.is_none() {
+        file.into()
+    } else if entry.file.is_none() {
+        live.into()
+    } else {
+        format!("{file}/{live}")
+    }
+}
+
+fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
+    let wide = width >= 54;
+    let separator = if wide { " | " } else { " " };
+    let filter = if differences_only {
+        "d: Diff"
+    } else {
+        "d: All"
+    };
+    let items = [
+        ("a: apply", direction_style(Direction::Apply)),
+        ("s: save", direction_style(Direction::Save)),
+        (filter, Style::default()),
+        (if wide { "r: refresh" } else { "r" }, Style::default()),
+        (if wide { "q: quit" } else { "q" }, Style::default()),
+        ("j/k: select", Style::default()),
+    ];
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for (index, (label, style)) in items.into_iter().enumerate() {
+        let prefix = if index == 0 { "" } else { separator };
+        let reserve = if index + 1 < items.len() { 4 } else { 0 };
+        if used + prefix.len() + label.len() + reserve > usize::from(width) {
+            spans.push(Span::raw(" ..."));
+            break;
+        }
+        spans.push(Span::raw(prefix));
+        spans.push(Span::styled(label, style));
+        used += prefix.len() + label.len();
+    }
+    Line::from(spans)
 }
 
 fn preview_text(description: &str) -> Text<'_> {
@@ -120,6 +255,10 @@ fn preview_text(description: &str) -> Text<'_> {
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD)
+                } else if line.starts_with("File:") {
+                    Style::default().fg(FILE_COLOR)
+                } else if line.starts_with("Node:") {
+                    Style::default().fg(LIVE_COLOR)
                 } else if line.starts_with('"') {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
@@ -219,7 +358,10 @@ impl App {
                 if plan.count() == 0 {
                     self.notice = Some("No changes; no write".into());
                 } else {
-                    self.preview = Some(Preview { plan, scroll: 0 });
+                    self.preview = Some(Preview {
+                        plan,
+                        scroll: PreviewScroll::default(),
+                    });
                     self.can_confirm = false;
                 }
             }
@@ -251,7 +393,7 @@ impl App {
             }
             Some(Job::RefreshAfterWrite) => {
                 return format!(
-                    "Refreshing after write (previous snapshot shown)\n{}",
+                    "Refreshing after write\n{}",
                     self.notice.as_deref().unwrap_or("write complete")
                 );
             }
@@ -280,10 +422,10 @@ impl App {
             );
         }
         if let Some(notice) = &self.notice {
-            return format!("{}\nSnapshot ready (r: refresh)", notice.escape_debug());
+            return notice.escape_debug().to_string();
         }
         if self.has_snapshot {
-            "Snapshot ready (r: refresh)".into()
+            String::new()
         } else {
             "No snapshot".into()
         }
@@ -298,34 +440,28 @@ impl App {
             // Never claim to cancel it or start another action.
             return Action::None;
         }
-        if key.code == KeyCode::Char('q')
-            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        if quit_key(key) {
             return Action::Quit;
+        }
+        if self.busy.is_some() {
+            // While reading, keep the current comparison and its selection
+            // stable. Only quit is available; confirmation requires a preview.
+            return Action::None;
         }
         if let Some(preview) = &mut self.preview {
             match key.code {
-                KeyCode::Char('y')
-                    if key.kind == KeyEventKind::Press
-                        && key.modifiers == KeyModifiers::NONE
-                        && self.can_confirm =>
+                KeyCode::Char('y') | KeyCode::Enter
+                    if self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
                 KeyCode::Char('n') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
                     self.preview = None;
                     self.can_confirm = false;
-                    self.notice = Some("Cancelled; no write".into());
+                    self.notice = None;
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    preview.scroll = preview
-                        .scroll
-                        .saturating_add(1)
-                        .min(preview.plan.description().len() as u16)
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    preview.scroll = preview.scroll.saturating_sub(1)
-                }
+                KeyCode::Down | KeyCode::Char('j') => preview.scroll.down(),
+                KeyCode::Up | KeyCode::Char('k') => preview.scroll.up(),
                 _ => {}
             }
             return Action::None;
@@ -362,175 +498,283 @@ impl App {
         Action::None
     }
 
-    fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
+    fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path) {
         let area = frame.area();
-        self.can_confirm = false;
-        if area.width < 48 || area.height < 14 {
-            frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
-            return;
-        }
-        if let Some(preview) = &self.preview {
-            self.can_confirm = true;
-            let [title, body, footer] = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(3),
-                Constraint::Length(2),
-            ])
-            .areas(area);
+        let narrow = area.width < 48;
+        if self.error.is_some() && (narrow || area.height < 8) {
+            let [body, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
             frame.render_widget(
-                Paragraph::new(format!(
-                    "CONFIRM: {}\n{} parameter(s); entire plan",
-                    preview.plan.direction().label(),
-                    preview.plan.count()
-                ))
-                .style(direction_style(preview.plan.direction())),
-                title,
-            );
-            frame.render_widget(
-                Paragraph::new(preview_text(preview.plan.description()))
-                    .block(Block::bordered().title("Before / After"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((preview.scroll, 0)),
+                Paragraph::new(self.state_label())
+                    .style(Style::default().fg(Color::Red))
+                    .wrap(Wrap { trim: false }),
                 body,
             );
-            frame.render_widget(
-                Paragraph::new(Text::from(vec![
-                    Line::from(vec![
-                        Span::styled(
-                            "y: confirm write",
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(" | n/Esc: cancel"),
-                    ]),
-                    Line::raw("j/k or arrows: scroll plan"),
-                ])),
-                footer,
-            );
+            frame.render_widget(Paragraph::new("r: refresh | q: quit"), footer);
             return;
         }
-        let [title, status, table_area, details, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Length(3),
-            Constraint::Min(3),
-            Constraint::Length(3),
-            Constraint::Length(2),
+        // Reading replaces only the footer; do not resize the table to show
+        // an intermediate loading message.
+        let show_status = self.notice.is_some()
+            || self.error.is_some()
+            || (self.busy.is_none() && (!self.has_snapshot || self.must_refresh));
+        let status_height = if !show_status {
+            0
+        } else if area.height >= 10 && self.error.is_some() {
+            3
+        } else {
+            1
+        };
+        let [table_area, status, footer] = Layout::vertical([
+            Constraint::Min(2),
+            Constraint::Length(status_height),
+            Constraint::Length(1),
         ])
         .areas(area);
-        frame.render_widget(
-            Paragraph::new(Text::from(vec![
-                Line::styled(
-                    "anbai | MANUAL SYNC",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Line::raw(format!("{path:?}  <->  {target}")),
-            ])),
-            title,
-        );
-        let state_color = if self.error.is_some() {
-            Color::Red
-        } else if self.busy.is_some() {
-            Color::Yellow
-        } else {
-            Color::Green
-        };
-        frame.render_widget(
-            Paragraph::new(self.state_label())
-                .style(Style::default().fg(state_color))
-                .wrap(Wrap { trim: false }),
-            status,
-        );
-
-        // Copy the compact UI strings into the table so selection may mutate
-        // while Ratatui lays out the visible rows. These are not edit plans.
-        let rows: Vec<_> = self
-            .entries()
+        if show_status {
+            let color = if self.error.is_some() {
+                Color::Red
+            } else if self.busy.is_some() || self.must_refresh {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            let label = self.state_label();
+            let label = if status_height == 1 {
+                label.replace('\n', " | ")
+            } else {
+                label
+            };
+            frame.render_widget(
+                Paragraph::new(label)
+                    .style(Style::default().fg(color))
+                    .wrap(Wrap { trim: false }),
+                status,
+            );
+        }
+        let entries = self.entries();
+        let rows: Vec<_> = entries
             .iter()
             .map(|entry| {
+                let (symbol, style) = status_marker(entry.status);
                 Row::new([
+                    Cell::from(symbol).style(style),
                     Cell::from(entry.name.escape_debug().to_string()),
-                    Cell::from(entry.status.label()).style(status_style(entry.status)),
-                    Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)),
+                    Cell::from(if narrow {
+                        compact_types(entry)
+                    } else {
+                        types(entry)
+                    }),
                     Cell::from(value(entry.file.as_ref()).to_owned()),
                     Cell::from(value(entry.live.as_ref()).to_owned()),
                 ])
             })
             .collect();
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Percentage(25),
-                Constraint::Percentage(18),
-                Constraint::Percentage(19),
-                Constraint::Percentage(19),
-                Constraint::Percentage(19),
-            ],
-        )
-        .header(
-            Row::new(["Parameter", "Status", "Type", "File YAML", "Live ROS"])
-                .style(Style::default().add_modifier(Modifier::BOLD)),
-        )
-        .block(
-            Block::bordered().title(Span::styled(
-                if self.differences_only {
-                    "Differences only"
-                } else {
-                    "All parameters"
-                },
+        let (headers, widths) = if narrow {
+            (
+                ["S", "Parameter", "Type", "File", "Live"],
+                [
+                    Constraint::Length(1),
+                    Constraint::Fill(3),
+                    Constraint::Length(6),
+                    Constraint::Fill(1),
+                    Constraint::Fill(1),
+                ],
+            )
+        } else {
+            (
+                ["S", "Parameter", "Type", "File YAML", "Live ROS"],
+                [
+                    Constraint::Length(1),
+                    Constraint::Fill(3),
+                    Constraint::Fill(2),
+                    Constraint::Fill(2),
+                    Constraint::Fill(2),
+                ],
+            )
+        };
+        let header = Row::new([
+            Cell::from(headers[0]),
+            Cell::from(headers[1]),
+            Cell::from(headers[2]),
+            Cell::from(headers[3]).style(Style::default().fg(FILE_COLOR)),
+            Cell::from(headers[4]).style(Style::default().fg(LIVE_COLOR)),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD));
+        let mut table = Table::new(rows, widths)
+            .header(header)
+            .row_highlight_style(
                 Style::default()
-                    .fg(Color::Cyan)
+                    .bg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD),
-            )),
-        )
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .highlight_symbol("> ");
+            )
+            .highlight_symbol("> ");
+        if !narrow && area.height >= 10 {
+            let filter = if self.differences_only {
+                "Differences only"
+            } else {
+                "All parameters"
+            };
+            let selected = self.selection.selected().map_or(0, |index| index + 1);
+            let block = Block::bordered()
+                .title_top(padded_title(Line::from(Span::styled(
+                    format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ))))
+                .title_bottom(bottom_position(format!("{selected} of {}", entries.len())));
+            table = table.block(block);
+        }
         frame.render_stateful_widget(table, table_area, &mut self.selection);
-
-        let entries = self.entries();
-        if let Some(entry) = self
-            .selection
-            .selected()
-            .and_then(|index| entries.get(index))
-        {
-            frame.render_widget(
-                Paragraph::new(selected_details(entry)).wrap(Wrap { trim: false }),
-                details,
-            );
-        } else if self.has_snapshot && entries.is_empty() {
+        if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
             let message = if self.differences_only {
                 "No differences"
             } else {
                 "No parameters"
             };
-            frame.render_widget(Paragraph::new(message), details);
-        }
-        let controls = if self.busy == Some(Job::Execute) {
-            "Write in progress; wait for result"
-        } else if self.busy.is_some() {
-            "Reading; wait for the snapshot | q/Ctrl-C: quit"
-        } else if self.must_refresh || self.error.is_some() || !self.has_snapshot {
-            "r: refresh before writing | q/Ctrl-C: quit"
-        } else {
-            "a: Apply File -> ROS | s: Save ROS -> File\nj/k: select | d: differences | r: refresh | q: quit"
-        };
-        if self.busy.is_none() && !self.must_refresh && self.error.is_none() && self.has_snapshot {
-            frame.render_widget(
-                Paragraph::new(Text::from(vec![
-                    Line::from(vec![
-                        Span::styled("a: Apply File -> ROS", direction_style(Direction::Apply)),
-                        Span::raw(" | "),
-                        Span::styled("s: Save ROS -> File", direction_style(Direction::Save)),
-                    ]),
-                    Line::raw("j/k: select | d: differences | r: refresh | q: quit"),
-                ])),
-                footer,
+            let message_area = ratatui::layout::Rect::new(
+                table_area.x + 2,
+                table_area.y + if !narrow && area.height >= 10 { 2 } else { 1 },
+                table_area.width.saturating_sub(4),
+                1,
             );
-        } else {
-            frame.render_widget(Paragraph::new(controls), footer);
+            frame.render_widget(Paragraph::new(message), message_area);
         }
+        let controls = if let Some(job) = self.busy {
+            let label = match job {
+                Job::Refresh if area.width >= 56 && self.has_snapshot => {
+                    "Refreshing (previous snapshot shown)"
+                }
+                Job::Refresh => "Refreshing...",
+                Job::Prepare(Direction::Apply) => "Preparing apply...",
+                Job::Prepare(Direction::Save) => "Preparing save...",
+                Job::Execute | Job::RefreshAfterWrite => unreachable!(),
+            };
+            Line::from(vec![
+                Span::styled(label, Style::default().fg(Color::Yellow)),
+                Span::raw(" | q: quit"),
+            ])
+        } else if self.must_refresh || !self.has_snapshot {
+            Line::raw("r: refresh | q: quit")
+        } else {
+            shortcut_line(area.width, self.differences_only)
+        };
+        frame.render_widget(Paragraph::new(controls), footer);
+    }
+
+    fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
+        let area = frame.area();
+        self.can_confirm = false;
+        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+            frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
+            return;
+        }
+        // Only a confirmed write hides the comparison until a fresh snapshot
+        // is ready. Read-only preparation leaves the comparison visible.
+        if let Some(job @ (Job::Execute | Job::RefreshAfterWrite)) = self.busy {
+            let short = area.height < 8;
+            let [title, body, footer] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(1),
+            ])
+            .areas(area);
+            let (heading, style, hint) = match job {
+                Job::Execute => (
+                    "SYNC IN PROGRESS",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                    "Wait for the result; cannot cancel",
+                ),
+                Job::RefreshAfterWrite => (
+                    "SYNC COMPLETE",
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                    "Reading updated values | q: quit",
+                ),
+                Job::Refresh | Job::Prepare(_) => unreachable!(),
+            };
+            frame.render_widget(Paragraph::new(heading).style(style), title);
+            let message = Paragraph::new(self.state_label()).wrap(Wrap { trim: false });
+            frame.render_widget(
+                if short {
+                    message
+                } else {
+                    message.block(Block::bordered())
+                },
+                body,
+            );
+            frame.render_widget(Paragraph::new(hint), footer);
+            return;
+        }
+        if let Some(preview) = &mut self.preview {
+            self.can_confirm = true;
+            render_plan(
+                frame,
+                preview.plan.direction(),
+                preview.plan.count(),
+                preview.plan.description(),
+                &mut preview.scroll,
+            );
+            return;
+        }
+        self.render_comparison(frame, target, path);
+    }
+}
+
+fn render_plan(
+    frame: &mut Frame,
+    direction: Direction,
+    count: usize,
+    description: &str,
+    scroll: &mut PreviewScroll,
+) {
+    let area = frame.area();
+    let bordered = area.width >= 48 && area.height >= 10;
+    let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let heading = direction_heading(direction, area.width < 64, count);
+    let body = if bordered {
+        Block::bordered().inner(panel)
+    } else {
+        let [title, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(panel);
+        frame.render_widget(Paragraph::new(heading.clone()), title);
+        body
+    };
+
+    // Measure with the same wrapping algorithm used for rendering. The
+    // Ratatui version is pinned; avoid duplicating Unicode wrapping logic.
+    let message = Paragraph::new(preview_text(description)).wrap(Wrap { trim: false });
+    let total = message.line_count(body.width);
+    scroll.fit(total, body.height);
+    let first = usize::from(scroll.offset) + 1;
+    let last = (usize::from(scroll.offset) + usize::from(body.height)).min(total);
+    if bordered {
+        let mut block = Block::bordered().title_top(padded_title(heading));
+        if total > usize::from(body.height) {
+            block = block.title_bottom(bottom_position(format!("{first}-{last} of {total}")));
+        }
+        frame.render_widget(block, panel);
+    }
+    frame.render_widget(message.scroll((scroll.offset, 0)), body);
+
+    if !bordered && total > usize::from(body.height) {
+        let position = format!("{last}/{total}");
+        let [controls, indicator] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(position.len() as u16 + 1),
+        ])
+        .areas(footer);
+        frame.render_widget(
+            Paragraph::new(confirmation_controls(controls.width)),
+            controls,
+        );
+        frame.render_widget(Paragraph::new(position).right_aligned(), indicator);
+    } else {
+        frame.render_widget(Paragraph::new(confirmation_controls(footer.width)), footer);
     }
 }
 
@@ -659,7 +903,19 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
     let result: io::Result<()> = ratatui::run(|terminal| {
         start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
         loop {
-            if poll_work(&mut app, &mut pending) == Some(Job::Execute) && app.error.is_none() {
+            let completed = poll_work(&mut app, &mut pending);
+            if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
+                // Discard key events already queued during preparation, before
+                // showing the confirm screen. A quit remains a safe action.
+                while event::poll(Duration::ZERO)? {
+                    if let Event::Key(key) = event::read()?
+                        && quit_key(key)
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            if completed == Some(Job::Execute) && app.error.is_none() {
                 // Refresh the comparison once, without clearing the terminal or repeating the write.
                 start_work(
                     &mut app,
@@ -674,7 +930,7 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
             if event::poll(Duration::from_millis(100))? {
                 if let Event::Key(key) = event::read()? {
                     let size = terminal.size()?;
-                    if size.width < 48 || size.height < 14 {
+                    if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
                         app.can_confirm = false;
                     }
                     match app.handle(key) {
@@ -805,6 +1061,7 @@ mod tests {
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
         assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
         assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         app.busy = Some(Job::Execute);
         assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
         app.finish_execute(Err("write outcome unknown".into()));
@@ -845,8 +1102,10 @@ mod tests {
             .find_map(|(y, line)| line.find("[9]").map(|x| (y, x)))
             .unwrap();
         assert_eq!(x1, x2);
-        let status1 = lines[y1].find("different").unwrap();
-        let status2 = lines[y2].find("type_mismatch").unwrap();
+        // Buffer coordinates are cells, not UTF-8 byte offsets (the table has borders).
+        let status1 = lines[y1].chars().position(|c| c == '*').unwrap();
+        let status2 = lines[y2].chars().position(|c| c == '!').unwrap();
+        assert_eq!(status1, status2);
         assert_eq!(buffer[(status1 as u16, y1 as u16)].fg, Color::Yellow);
         assert_eq!(buffer[(status2 as u16, y2 as u16)].fg, Color::Red);
     }
@@ -859,6 +1118,11 @@ mod tests {
         app.busy = Some(Job::RefreshAfterWrite);
         assert!(app.state_label().contains("Refreshing after write"));
         assert!(app.state_label().contains("applied 1 parameter(s)"));
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("SYNC COMPLETE"));
+        assert!(screen.contains("Refreshing after write"));
+        assert!(!screen.contains("File YAML"));
+        assert!(!app.can_confirm);
         app.finish_refresh(Err("network error".into()));
         assert!(app.state_label().contains("stale snapshot"));
         assert!(app.state_label().contains("applied 1 parameter(s)"));
@@ -866,6 +1130,187 @@ mod tests {
         app.begin_refresh();
         app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
         assert!(!app.must_refresh);
+    }
+
+    #[test]
+    fn sync_transitions_hide_previous_values_and_disable_confirmation() {
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("old_gain", Status::Different)]));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (direction, label) in [
+            (Direction::Apply, "Preparing apply..."),
+            (Direction::Save, "Preparing save..."),
+        ] {
+            for (width, height) in [(100, 24), (32, 5)] {
+                app.busy = None;
+                let before = display(&mut app, width, height);
+                app.busy = Some(Job::Prepare(direction));
+                let during = display(&mut app, width, height);
+                assert_eq!(
+                    before
+                        .lines()
+                        .take(usize::from(height - 1))
+                        .collect::<Vec<_>>(),
+                    during
+                        .lines()
+                        .take(usize::from(height - 1))
+                        .collect::<Vec<_>>()
+                );
+                let footer = during.lines().last().unwrap();
+                assert!(footer.contains(label), "{during}");
+                assert!(footer.contains("q: quit"), "{during}");
+                assert!(!footer.contains("a: apply"));
+                assert!(!app.can_confirm);
+                for code in [
+                    KeyCode::Char('y'),
+                    KeyCode::Enter,
+                    KeyCode::Char('a'),
+                    KeyCode::Char('s'),
+                    KeyCode::Char('r'),
+                    KeyCode::Char('d'),
+                    KeyCode::Down,
+                ] {
+                    assert!(app.handle(key(code)) == Action::None);
+                }
+                assert!(app.handle(key(KeyCode::Char('q'))) == Action::Quit);
+            }
+        }
+        app.busy = Some(Job::Execute);
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("Write in progress"));
+        assert!(!screen.contains("old_gain"));
+        assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
+        app.finish_execute(Ok("applied 1 parameter(s)".into()));
+        app.busy = Some(Job::RefreshAfterWrite);
+        let screen = display(&mut app, 100, 24);
+        assert!(!screen.contains("old_gain"));
+        assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+        app.finish_refresh(Ok(vec![entry("new_gain", Status::Same)]));
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("new_gain"));
+        assert!(screen.contains("a: apply"));
+        assert!(!screen.contains("old_gain"));
+    }
+
+    #[test]
+    fn confirmation_requires_unmodified_press() {
+        for code in [KeyCode::Enter, KeyCode::Char('y')] {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert!(confirmation_key(key));
+            assert!(!confirmation_key(KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key
+            }));
+            assert!(!confirmation_key(KeyEvent {
+                kind: KeyEventKind::Release,
+                ..key
+            }));
+            assert!(!confirmation_key(KeyEvent::new(
+                code,
+                KeyModifiers::CONTROL
+            )));
+        }
+        assert!(!confirmation_key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        )));
+    }
+
+    #[test]
+    fn confirmation_layout_and_direction() {
+        for (direction, arrow) in [(Direction::Apply, " -> "), (Direction::Save, " <- ")] {
+            for compact in [true, false] {
+                let heading = direction_heading(direction, compact, 2);
+                let color = if direction == Direction::Apply {
+                    LIVE_COLOR
+                } else {
+                    FILE_COLOR
+                };
+                assert_eq!(heading.spans[0].style.fg, Some(color));
+                let title = heading.to_string();
+                assert!(title.contains(if compact { arrow.trim() } else { arrow }));
+                assert!(title.contains("CONFIRM"));
+                if compact {
+                    assert!(title.len() <= usize::from(MIN_WIDTH));
+                } else {
+                    assert!(title.contains("2 parameter(s)"));
+                }
+            }
+        }
+        assert!(confirmation_controls(MIN_WIDTH).to_string().len() <= usize::from(MIN_WIDTH));
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
+        assert!(app.state_label().is_empty());
+        app.finish_execute(Ok("applied 1 parameter(s)".into()));
+        app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
+        assert_eq!(app.state_label(), "applied 1 parameter(s)");
+    }
+
+    #[test]
+    fn preview_scroll_is_bounded_by_wrapped_content_and_viewport() {
+        let description = (0..20)
+            .map(|index| format!("line {index}: {}", "日本語 test ".repeat(8)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let draw = |scroll: &mut PreviewScroll, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| render_plan(frame, Direction::Save, 2, &description, scroll))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                screen,
+                buffer[(if width >= 48 && height >= 10 { 2 } else { 0 }, 0)].fg,
+            )
+        };
+        let mut scroll = PreviewScroll::default();
+        let (start, color) = draw(&mut scroll, 100, 12);
+        assert!(start.starts_with("┌─CONFIRM Save:"));
+        assert_eq!(color, FILE_COLOR);
+        assert!(start.contains("1-9 of "));
+        assert!(scroll.max > 0);
+        for _ in 0..200 {
+            scroll.down();
+        }
+        let end_offset = scroll.offset;
+        assert_eq!(end_offset, scroll.max);
+        let (end, _) = draw(&mut scroll, 100, 12);
+        assert!(end.contains("line 19"), "{end}");
+        scroll.down();
+        assert_eq!(end_offset, scroll.offset);
+        let (small, _) = draw(&mut scroll, 32, 5);
+        let footer = small.lines().last().unwrap();
+        assert!(footer.contains("Enter/y:write"));
+        assert!(footer.contains("Esc:no"));
+        assert!(footer.contains('/'));
+        for _ in 0..200 {
+            scroll.down();
+        }
+        let (small_end, _) = draw(&mut scroll, 32, 5);
+        let last = small_end
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .last()
+            .unwrap();
+        let (visible, total) = last.split_once('/').unwrap();
+        assert_eq!(visible, total);
+        assert!(!small_end.lines().nth(1).unwrap().trim().is_empty());
+        let (large, _) = draw(&mut scroll, 160, 80);
+        assert_eq!(scroll.offset, 0);
+        assert_eq!(scroll.max, 0);
+        assert!(large.contains("line 0") && large.contains("line 19"));
+        scroll.up();
+        assert_eq!(scroll.offset, 0);
     }
 
     #[test]
@@ -881,20 +1326,77 @@ mod tests {
             entry("use_sim_time", Status::LiveOnly),
         ]));
         let screen = display(&mut app, 100, 24);
+        assert!(screen.starts_with("┌─All parameters (5)"));
+        assert!(screen.contains("1 of 5─┘"));
+        app.handle(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(display(&mut app, 100, 24).contains("2 of 5─┘"));
         for label in [
-            "MANUAL SYNC",
+            "All parameters",
             "File YAML",
             "Live ROS",
             "enabled",
             "gain",
-            "type_mismatch",
-            "file_only",
-            "live_only",
+            "label",
+            "limit",
+            "use_sim_time",
         ] {
             assert!(screen.contains(label), "{screen}");
+        }
+        for (name, marker) in [
+            ("enabled", "="),
+            ("gain", "*"),
+            ("label", "!"),
+            ("limit", "↑"),
+            ("use_sim_time", "↓"),
+        ] {
+            let row = screen.lines().find(|line| line.contains(name)).unwrap();
+            let words: Vec<_> = row.split_whitespace().collect();
+            assert!(words.windows(2).any(|pair| pair == [marker, name]), "{row}");
         }
         app.toggle_filter();
         assert!(!display(&mut app, 100, 24).contains("enabled"));
         assert!(display(&mut app, 30, 8).contains("terminal too small"));
+        app.toggle_filter();
+        let wide_short = display(&mut app, 100, 8);
+        assert!(wide_short.contains("File YAML"));
+        assert!(wide_short.contains("a: apply"));
+        assert!(!wide_short.contains("terminal too small"));
+        let narrow_short = display(&mut app, 40, 10);
+        assert!(narrow_short.contains("File"));
+        assert!(narrow_short.contains("Live"));
+        assert!(narrow_short.contains("double"));
+        assert!(narrow_short.contains("a: apply"));
+        assert!(!narrow_short.contains("terminal too small"));
+        let minimal = display(&mut app, 32, 5);
+        assert!(
+            minimal.lines().next().unwrap().contains("Parameter"),
+            "{minimal}"
+        );
+        assert!(minimal.contains(app.selected_name().unwrap().as_str()));
+        assert!(minimal.contains("double"));
+        assert!(minimal.contains("a: apply"));
+        assert!(!minimal.contains("anbai |"));
+        assert!(
+            minimal.lines().last().unwrap().contains("q ..."),
+            "{minimal}"
+        );
+        assert!(
+            minimal.lines().last().unwrap().contains("d: All"),
+            "{minimal}"
+        );
+        assert!(!screen.contains("File: "));
+        assert!(!screen.contains("Live: "));
+        assert!(!minimal.contains("Snapshot ready"));
+        assert!(display(&mut app, 32, 4).contains("terminal too small"));
+        let before_refresh = display(&mut app, 32, 5);
+        app.begin_refresh();
+        let busy = display(&mut app, 32, 5);
+        assert_eq!(
+            before_refresh.lines().take(4).collect::<Vec<_>>(),
+            busy.lines().take(4).collect::<Vec<_>>()
+        );
+        assert!(busy.contains("Refreshing"));
+        assert!(busy.contains("q: quit"));
+        assert!(!app.can_confirm);
     }
 }

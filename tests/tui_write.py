@@ -150,17 +150,18 @@ class Terminal:
     def refresh(self):
         self.press(b"r")
         self.wait(b"Refreshing")
-        self.wait(b"Snapshot", b"ready")
+        self.wait(b"a: apply", b"s: save")
         assert b"\x1b[2J" not in self.transcript, "refresh cleared the whole screen"
 
     def prepare(self, direction):
         self.press(b"a" if direction == "apply" else b"s")
         self.wait(b"CONFIRM", b"Apply:" if direction == "apply" else b"Save:",
-                  b"Before", b"After", b"confirm write")
+                  b"Before", b"After", b"confirm write",
+                  b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
 
     def __enter__(self):
         try:
-            self.wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready")
+            self.wait(b"All parameters", b"a: apply", b"s: save")
             return self
         except BaseException:
             if self.process.poll() is None:
@@ -196,19 +197,30 @@ def test(directory):
         # Filter/selection does not narrow the whole-file plan.
         term.press(b"d")
         term.wait(b"Differences only")
-        term.prepare("apply")
-        term.wait(b"2 parameter(s)", b"gain", b"label")
+        # Enter queued before the preview is displayed cannot confirm it.
+        term.press(b"a\r")
+        term.wait(b"CONFIRM", b"Apply:", b"2 parameter(s)", b"gain", b"label")
+        assert cli("fetch", TARGET) == before
+        # The preview is readable in a low VS Code terminal; true tiny
+        # viewports still disable confirmation.
+        term.resize(40, 5)
+        term.wait(b"CONFIRM", b"Apply:", b"Enter/y:write")
+        term.press(b"j")
+        term.press(b"k")
+        term.resize(40, 4)
+        term.wait(b"terminal too small")
         term.press(b"\r")
         assert cli("fetch", TARGET) == before
-        # Confirmation is disabled when the preview cannot be displayed.
-        term.resize(40, 10)
+        term.resize(28, 7)
         term.wait(b"terminal too small")
         term.press(b"y")
         assert cli("fetch", TARGET) == before
+        term.resize(40, 5)
+        term.wait(b"CONFIRM", b"Apply:", b"Enter/y:write")
         term.resize(110, 26)
         term.wait(b"CONFIRM", b"Apply:")
         term.press(b"n")
-        term.wait(b"Cancelled", b"write")
+        term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == source
 
         # Source changed since the actual frozen preview: do not send.
@@ -238,11 +250,12 @@ def test(directory):
         term.prepare("apply")
         term.press(b"yy")
         term.wait(b"applied 1 parameter(s)", b"verified")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         applied = cli("fetch", TARGET)
         assert '"gain"\tdouble\t2.0' in applied and '"label"\tstring\t"new"' in applied
         assert '"untouched"\tinteger\t42' in applied
         assert path.read_bytes() == source
-        term.wait(b"Snapshot ready")
+        term.wait(b"a: apply", b"s: save")
         assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"a")
         term.wait(b"No changes", b"no write")
@@ -255,7 +268,7 @@ def test(directory):
         term.prepare("save")
         term.wait(b"2 parameter(s)", b"gain", b"label")
         term.press(b"n")
-        term.wait(b"Cancelled")
+        term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         term.prepare("save")
         path.write_bytes(stale)
@@ -265,12 +278,13 @@ def test(directory):
         path.write_bytes(source)
         term.refresh()
         term.prepare("save")
-        term.press(b"y")
+        term.press(b"\r\r")
         term.wait(b"saved 2 parameter(s)")
+        assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         golden = external.read_bytes()
         assert path.read_bytes() == golden
         assert cli("fetch", TARGET) == live
-        term.wait(b"Snapshot ready")
+        term.wait(b"a: apply", b"s: save")
         assert "gain" not in term.screen.text() and "label" not in term.screen.text(), term.screen.text()
         term.press(b"s")
         term.wait(b"No changes", b"no write")

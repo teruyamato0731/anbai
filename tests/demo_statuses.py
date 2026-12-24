@@ -54,19 +54,19 @@ def demo():
 
     def ready():
         text = screen.text()
-        # Supports both the expanded and compact status columns.
+        # The leftmost status column precedes the parameter name.
         expected = {
-            "enabled": ("same", "="),
-            "gain": ("different", "*"),
-            "label": ("type_mismatch", "!"),
-            "old_setting": ("file_only", "<"),
-            "use_sim_time": ("live_only", ">"),
+            "enabled": "=",
+            "gain": "*",
+            "label": "!",
+            "old_setting": "↑",
+            "use_sim_time": "↓",
         }
         rows = [row.split() for row in text.splitlines()]
         return "a: apply" in text.lower() and all(
-            any(name in row and row.index(name) + 1 < len(row)
-                and row[row.index(name) + 1] in statuses for row in rows)
-            for name, statuses in expected.items()
+            any(name in row and row.index(name) > 0
+                and row[row.index(name) - 1] == status for row in rows)
+            for name, status in expected.items()
         ) and any("gain" in row and "1.25" in row for row in rows)
 
     def rejected():

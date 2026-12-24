@@ -11,5 +11,5 @@ ros-env = "=0.3.0"
 oneyaml = "=1.2.0"
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 
-ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 crossterm = "=0.29.0"

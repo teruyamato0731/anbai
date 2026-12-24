@@ -197,17 +197,22 @@ The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
 arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
-are shown together with the comparison status. A refresh runs off the terminal
+are shown together with a status marker before the parameter name: `=` same,
+`*` different, `!` type
+mismatch, `↑` file only, `↓` live only. A refresh runs off the terminal
 thread, and retains the previous snapshot while reading or on failure, explicitly
-marked stale. The read is not an atomic snapshot. There is no automatic refresh
+marked stale. Preparing a sync keeps the comparison visible and replaces the
+shortcuts with a loading indicator until the confirmation is ready. The read
+is not an atomic snapshot. There is no automatic refresh
 or synchronization and no per-parameter edit control.
 
 - Press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
-  (Live ROS → File YAML). The worker reads a fresh typed plan of **all** file
+  (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
   exact target and before/after values; scroll with j/k or arrows.
-- Only a deliberate `y` key confirms; `n` or Escape cancels. Enter and repeated
-  confirmation events do not execute. An invalid or empty plan cannot write.
+- Only a deliberate `Enter` or `y` key on the rendered confirmation screen
+  confirms; `n` or Escape cancels. Keys queued during preparation and repeat
+  events do not confirm. An invalid or empty plan cannot write.
   After confirmation the same CLI atomic execution paths and type constraints
   apply. Apply additionally refuses if file bytes or identity changed since
   the TUI preview; Save uses its existing strict source checks and atomic
