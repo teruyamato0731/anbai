@@ -46,10 +46,32 @@ enum Job {
 
 struct Preview {
     plan: Plan,
-    scroll: u16,
+    scroll: PreviewScroll,
 }
 
-const FILE_COLOR: Color = Color::Green;
+#[derive(Default)]
+struct PreviewScroll {
+    offset: u16,
+    max: u16,
+}
+
+impl PreviewScroll {
+    fn fit(&mut self, total: usize, height: u16) {
+        // The plan is bounded to 32 KiB before display.
+        self.max = u16::try_from(total.saturating_sub(usize::from(height))).unwrap_or(u16::MAX);
+        self.offset = self.offset.min(self.max);
+    }
+
+    fn down(&mut self) {
+        self.offset = self.offset.saturating_add(1).min(self.max);
+    }
+
+    fn up(&mut self) {
+        self.offset = self.offset.saturating_sub(1);
+    }
+}
+
+const FILE_COLOR: Color = Color::LightBlue;
 const LIVE_COLOR: Color = Color::Magenta;
 
 fn status_marker(status: Status) -> (&'static str, Style) {
@@ -63,10 +85,22 @@ fn status_marker(status: Status) -> (&'static str, Style) {
     (symbol, Style::default().fg(color))
 }
 
-fn action_style() -> Style {
+fn direction_style(direction: Direction) -> Style {
     Style::default()
-        .fg(Color::Green)
+        .fg(match direction {
+            Direction::Apply => LIVE_COLOR,
+            Direction::Save => FILE_COLOR,
+        })
         .add_modifier(Modifier::BOLD)
+}
+
+fn padded_title(mut title: Line<'static>) -> Line<'static> {
+    title.spans.insert(0, Span::raw("─"));
+    title
+}
+
+fn bottom_position(label: String) -> Line<'static> {
+    Line::from(vec![Span::raw(label), Span::raw("─")]).right_aligned()
 }
 
 fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<'static> {
@@ -85,7 +119,7 @@ fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<
         format!(" | {count} parameter(s)")
     };
     Line::from(vec![
-        Span::styled(format!("CONFIRM {action}: "), action_style()),
+        Span::styled(format!("CONFIRM {action}: "), direction_style(direction)),
         Span::styled(file, Style::default().fg(FILE_COLOR)),
         Span::raw(if compact { arrow.trim() } else { arrow }),
         Span::styled(live, Style::default().fg(LIVE_COLOR)),
@@ -99,7 +133,7 @@ fn confirmation_controls(width: u16) -> Line<'static> {
     } else {
         ("y: confirm write", " | n/Esc: cancel", " | j/k: scroll")
     };
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(
             confirm,
             Style::default()
@@ -107,8 +141,11 @@ fn confirmation_controls(width: u16) -> Line<'static> {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(cancel),
-        Span::raw(scroll),
-    ])
+    ];
+    if confirm.len() + cancel.len() + scroll.len() <= usize::from(width) {
+        spans.push(Span::raw(scroll));
+    }
+    Line::from(spans)
 }
 
 fn value(field: Option<&Field>) -> &str {
@@ -165,8 +202,8 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         "d: All"
     };
     let items = [
-        ("a: apply", action_style()),
-        ("s: save", action_style()),
+        ("a: apply", direction_style(Direction::Apply)),
+        ("s: save", direction_style(Direction::Save)),
         (filter, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
@@ -302,7 +339,10 @@ impl App {
                 if plan.count() == 0 {
                     self.notice = Some("No changes; no write".into());
                 } else {
-                    self.preview = Some(Preview { plan, scroll: 0 });
+                    self.preview = Some(Preview {
+                        plan,
+                        scroll: PreviewScroll::default(),
+                    });
                     self.can_confirm = false;
                 }
             }
@@ -405,15 +445,8 @@ impl App {
                     self.can_confirm = false;
                     self.notice = None;
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    preview.scroll = preview
-                        .scroll
-                        .saturating_add(1)
-                        .min(preview.plan.description().len() as u16)
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    preview.scroll = preview.scroll.saturating_sub(1)
-                }
+                KeyCode::Down | KeyCode::Char('j') => preview.scroll.down(),
+                KeyCode::Up | KeyCode::Char('k') => preview.scroll.up(),
                 _ => {}
             }
             return Action::None;
@@ -567,14 +600,16 @@ impl App {
             } else {
                 "All parameters"
             };
-            table = table.block(
-                Block::bordered().title(Span::styled(
+            let selected = self.selection.selected().map_or(0, |index| index + 1);
+            let block = Block::bordered()
+                .title_top(padded_title(Line::from(Span::styled(
                     format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),
-                )),
-            );
+                ))))
+                .title_bottom(bottom_position(format!("{selected} of {}", entries.len())));
+            table = table.block(block);
         }
         frame.render_stateful_widget(table, table_area, &mut self.selection);
         if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
@@ -660,33 +695,71 @@ impl App {
             frame.render_widget(Paragraph::new(hint), footer);
             return;
         }
-        if let Some(preview) = &self.preview {
+        if let Some(preview) = &mut self.preview {
             self.can_confirm = true;
-            let compact = area.width < 64;
-            let [title, body, footer] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Min(2),
-                Constraint::Length(1),
-            ])
-            .areas(area);
-            frame.render_widget(
-                Paragraph::new(direction_heading(
-                    preview.plan.direction(),
-                    compact,
-                    preview.plan.count(),
-                )),
-                title,
+            render_plan(
+                frame,
+                preview.plan.direction(),
+                preview.plan.count(),
+                preview.plan.description(),
+                &mut preview.scroll,
             );
-            // Keep the exact plan values scrollable instead of truncating them
-            // to table cells, including in the five-line layout.
-            let message = Paragraph::new(preview_text(preview.plan.description()))
-                .wrap(Wrap { trim: false })
-                .scroll((preview.scroll, 0));
-            frame.render_widget(message, body);
-            frame.render_widget(Paragraph::new(confirmation_controls(area.width)), footer);
             return;
         }
         self.render_comparison(frame, target, path);
+    }
+}
+
+fn render_plan(
+    frame: &mut Frame,
+    direction: Direction,
+    count: usize,
+    description: &str,
+    scroll: &mut PreviewScroll,
+) {
+    let area = frame.area();
+    let bordered = area.width >= 48 && area.height >= 10;
+    let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let heading = direction_heading(direction, area.width < 64, count);
+    let body = if bordered {
+        Block::bordered().inner(panel)
+    } else {
+        let [title, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(panel);
+        frame.render_widget(Paragraph::new(heading.clone()), title);
+        body
+    };
+
+    // Measure with the same wrapping algorithm used for rendering. The
+    // Ratatui version is pinned; avoid duplicating Unicode wrapping logic.
+    let message = Paragraph::new(preview_text(description)).wrap(Wrap { trim: false });
+    let total = message.line_count(body.width);
+    scroll.fit(total, body.height);
+    let first = usize::from(scroll.offset) + 1;
+    let last = (usize::from(scroll.offset) + usize::from(body.height)).min(total);
+    if bordered {
+        let mut block = Block::bordered().title_top(padded_title(heading));
+        if total > usize::from(body.height) {
+            block = block.title_bottom(bottom_position(format!("{first}-{last} of {total}")));
+        }
+        frame.render_widget(block, panel);
+    }
+    frame.render_widget(message.scroll((scroll.offset, 0)), body);
+
+    if !bordered && total > usize::from(body.height) {
+        let position = format!("{last}/{total}");
+        let [controls, indicator] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(position.len() as u16 + 1),
+        ])
+        .areas(footer);
+        frame.render_widget(
+            Paragraph::new(confirmation_controls(controls.width)),
+            controls,
+        );
+        frame.render_widget(Paragraph::new(position).right_aligned(), indicator);
+    } else {
+        frame.render_widget(Paragraph::new(confirmation_controls(footer.width)), footer);
     }
 }
 
@@ -1094,7 +1167,14 @@ mod tests {
     fn confirmation_layout_and_direction() {
         for (direction, arrow) in [(Direction::Apply, " -> "), (Direction::Save, " <- ")] {
             for compact in [true, false] {
-                let title = direction_heading(direction, compact, 2).to_string();
+                let heading = direction_heading(direction, compact, 2);
+                let color = if direction == Direction::Apply {
+                    LIVE_COLOR
+                } else {
+                    FILE_COLOR
+                };
+                assert_eq!(heading.spans[0].style.fg, Some(color));
+                let title = heading.to_string();
                 assert!(title.contains(if compact { arrow.trim() } else { arrow }));
                 assert!(title.contains("CONFIRM"));
                 if compact {
@@ -1114,6 +1194,73 @@ mod tests {
     }
 
     #[test]
+    fn preview_scroll_is_bounded_by_wrapped_content_and_viewport() {
+        let description = (0..20)
+            .map(|index| format!("line {index}: {}", "日本語 test ".repeat(8)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let draw = |scroll: &mut PreviewScroll, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| render_plan(frame, Direction::Save, 2, &description, scroll))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                screen,
+                buffer[(if width >= 48 && height >= 10 { 2 } else { 0 }, 0)].fg,
+            )
+        };
+        let mut scroll = PreviewScroll::default();
+        let (start, color) = draw(&mut scroll, 100, 12);
+        assert!(start.starts_with("┌─CONFIRM Save:"));
+        assert_eq!(color, FILE_COLOR);
+        assert!(start.contains("1-9 of "));
+        assert!(scroll.max > 0);
+        for _ in 0..200 {
+            scroll.down();
+        }
+        let end_offset = scroll.offset;
+        assert_eq!(end_offset, scroll.max);
+        let (end, _) = draw(&mut scroll, 100, 12);
+        assert!(end.contains("line 19"), "{end}");
+        scroll.down();
+        assert_eq!(end_offset, scroll.offset);
+        let (small, _) = draw(&mut scroll, 32, 5);
+        let footer = small.lines().last().unwrap();
+        assert!(footer.contains("y:write"));
+        assert!(footer.contains("n/Esc:cancel"));
+        assert!(footer.contains('/'));
+        for _ in 0..200 {
+            scroll.down();
+        }
+        let (small_end, _) = draw(&mut scroll, 32, 5);
+        let last = small_end
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .last()
+            .unwrap();
+        let (visible, total) = last.split_once('/').unwrap();
+        assert_eq!(visible, total);
+        assert!(!small_end.lines().nth(1).unwrap().trim().is_empty());
+        let (large, _) = draw(&mut scroll, 160, 80);
+        assert_eq!(scroll.offset, 0);
+        assert_eq!(scroll.max, 0);
+        assert!(large.contains("line 0") && large.contains("line 19"));
+        scroll.up();
+        assert_eq!(scroll.offset, 0);
+    }
+
+    #[test]
     fn render_all_states_and_narrow_screen() {
         let mut app = App::new();
         app.begin_refresh();
@@ -1126,6 +1273,10 @@ mod tests {
             entry("use_sim_time", Status::LiveOnly),
         ]));
         let screen = display(&mut app, 100, 24);
+        assert!(screen.starts_with("┌─All parameters (5)"));
+        assert!(screen.contains("1 of 5─┘"));
+        app.handle(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(display(&mut app, 100, 24).contains("2 of 5─┘"));
         for label in [
             "All parameters",
             "File YAML",
