@@ -25,6 +25,8 @@ if __name__ == "__main__":
             path = Path(directory) / "robot.yaml"
             original = Path("/examples/robot.yaml").read_bytes()
             path.write_bytes(original)
+            all_rows = command("/anbai", "compare", path, TARGET)
+            assert '"retry_count"\tsame\tinteger:3\tinteger:3' in all_rows
             comparison = command("/anbai", "compare", path, TARGET, "--differences-only")
             assert comparison.count("\tdifferent\t") == 3
             assert "applied 3 parameter(s)" in command("/anbai", "apply", path, TARGET, "-y")

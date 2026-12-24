@@ -32,8 +32,15 @@ With [mise](https://mise.jdx.dev/) and Docker installed, run these from your che
 ```sh
 mise run demo        # build the current working tree and start the TUI
 mise run demo:run    # reuse the previously built local image
-mise run demo:check  # build and test without opening the TUI
+mise run demo:check     # build and test without opening the TUI
+mise run demo:statuses  # build and show all five comparison statuses
 ```
+
+The normal demo permits both apply and save. The statuses demo shows a matching
+value, a different value, a type mismatch, a file-only value and a live-only
+value. Apply/save are expected to reject the invalid plan in that scenario.
+For an existing image, append `/usr/local/bin/anbai-demo statuses` to the Docker
+run command.
 
 The local image is separate from the registry image. No merge, push, or registry login is needed.
 

@@ -54,6 +54,9 @@ def demo(direction):
 
     try:
         wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"gain", b"label")
+        wait(b"retry_count")
+        row = next(row.split() for row in screen.text().splitlines() if "retry_count" in row)
+        assert row[row.index("retry_count") + 1] in ("same", "="), row
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)")
         os.write(master, b"y")
@@ -66,6 +69,7 @@ def demo(direction):
         assert termios.tcgetattr(slave) == initial
         final = bytes(transcript).split(b"=== Final demo YAML (disposable) ===", 1)[1]
         assert b"# example gain" in final
+        assert b"retry_count: 3 # same as live" in final
         if direction == "apply":
             assert b'gain: 1.0' in final and b'enabled: true' in final and b'label: "file"' in final
         else:

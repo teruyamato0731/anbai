@@ -12,6 +12,7 @@ on:
       - 'rust-toolchain.toml'
       - 'examples/**'
       - 'tests/demo_image.py'
+      - 'tests/demo_statuses.py'
       - 'tests/tui_write.py'
       - '.github/workflows/demo.yml'
       - '.github/actions/build-demo/**'

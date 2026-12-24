@@ -30,7 +30,7 @@ cp examples/robot.yaml "$work/robot.yaml"
 ./target/debug/anbai tui "$work/robot.yaml" /anbai_demo/controller
 ```
 
-1. The three values differ. Press `d` to filter differences, `a` for Apply,
+1. Three values differ, while `retry_count` already agrees. Press `d` to filter differences, `a` for Apply,
    and inspect the direction and all before/after values. Try `n` to cancel.
 2. Press `a` again, `y` to confirm, wait for verification and automatic refresh. The parameters should now agree. The file has not changed.
 3. Quit with `q` (or use a third terminal with the same environment). Change
@@ -43,6 +43,10 @@ cp examples/robot.yaml "$work/robot.yaml"
    comment should remain intact.
 5. Quit, stop the demo node with Ctrl-C, and remove the temporary directory
    when finished, if desired.
+
+To inspect all comparison statuses, copy `examples/robot-statuses.yaml` instead
+of `examples/robot.yaml`. It intentionally contains an undeclared parameter and
+a type mismatch; apply and save must refuse the plan.
 
 Anbai never writes on launch, filter, navigation, or refresh. Unknown or
 rejected writes need inspection, not automatic retry. Do not apply/save to

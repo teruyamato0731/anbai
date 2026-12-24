@@ -18,3 +18,9 @@ run = [
 description = "Build and test the local demo image with the disposable fixture"
 depends = ["demo:build"]
 run = "bash examples/docker/test-image.sh anbai-demo:local"
+
+[tasks."demo:statuses"]
+description = "Build and show all five comparison statuses"
+depends = ["demo:build"]
+raw = true
+run = "docker run --rm -it --network none --pull never anbai-demo:local /usr/local/bin/anbai-demo statuses"

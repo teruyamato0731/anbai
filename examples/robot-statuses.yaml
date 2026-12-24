@@ -1,0 +1,8 @@
+# Disposable mixed-status example; writes intentionally rejected.
+/anbai_demo/controller:
+  ros__parameters:
+    gain: 1.0 # different from live 1.25
+    enabled: false # same as live
+    label: 42 # live type is string
+    old_setting: 5 # only in the YAML
+    retry_count: 3 # same as live
