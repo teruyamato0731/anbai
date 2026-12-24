@@ -22,6 +22,9 @@ use std::{
     time::Duration,
 };
 
+const MIN_WIDTH: u16 = 32;
+const MIN_HEIGHT: u16 = 8;
+
 type Snapshot = std::result::Result<Vec<ComparisonRow>, String>;
 
 #[derive(PartialEq, Eq)]
@@ -367,10 +370,138 @@ impl App {
         Action::None
     }
 
+    fn render_compact(&mut self, frame: &mut Frame, target: &str) {
+        let area = frame.area();
+        if self.error.is_some() {
+            let [body, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+            frame.render_widget(
+                Paragraph::new(self.state_label())
+                    .style(Style::default().fg(Color::Red))
+                    .wrap(Wrap { trim: false }),
+                body,
+            );
+            frame.render_widget(Paragraph::new("r: refresh | q: quit"), footer);
+            return;
+        }
+        let narrow = area.width < 48;
+        let [title, status, table_area, details, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(2),
+            Constraint::Length(if narrow { 2 } else { 0 }),
+            Constraint::Length(2),
+        ])
+        .areas(area);
+        let filter = if self.differences_only { "Diff" } else { "All" };
+        frame.render_widget(
+            Paragraph::new(format!("anbai | {filter} | {target}"))
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            title,
+        );
+        let state_color = if self.busy.is_some() {
+            Color::Yellow
+        } else {
+            Color::Green
+        };
+        // Keep the write result visible before the snapshot-ready suffix.
+        let label = self.state_label().replace('\n', " | ");
+        frame.render_widget(
+            Paragraph::new(label).style(Style::default().fg(state_color)),
+            status,
+        );
+        let rows: Vec<_> = self
+            .entries()
+            .iter()
+            .map(|entry| {
+                let short_status = match entry.status {
+                    Status::Same => "=",
+                    Status::Different => "!",
+                    Status::TypeMismatch => "T",
+                    Status::FileOnly => "F",
+                    Status::LiveOnly => "R",
+                };
+                let mut cells = vec![
+                    Cell::from(entry.name.escape_debug().to_string()),
+                    Cell::from(if narrow { short_status } else { entry.status.label() })
+                        .style(status_style(entry.status)),
+                ];
+                if !narrow {
+                    cells.push(Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)));
+                }
+                cells.extend([
+                    Cell::from(value(entry.file.as_ref()).to_owned()),
+                    Cell::from(value(entry.live.as_ref()).to_owned()),
+                ]);
+                Row::new(cells)
+            })
+            .collect();
+        let (headers, widths) = if narrow {
+            (
+                vec!["Parameter", "S", "File", "Live"],
+                vec![
+                    Constraint::Percentage(38),
+                    Constraint::Length(1),
+                    Constraint::Fill(1),
+                    Constraint::Fill(1),
+                ],
+            )
+        } else {
+            (
+                vec!["Parameter", "Status", "Type", "File YAML", "Live ROS"],
+                vec![
+                    Constraint::Percentage(25),
+                    Constraint::Percentage(18),
+                    Constraint::Percentage(19),
+                    Constraint::Percentage(19),
+                    Constraint::Percentage(19),
+                ],
+            )
+        };
+        let table = Table::new(rows, widths)
+            .header(Row::new(headers).style(Style::default().add_modifier(Modifier::BOLD)))
+            .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
+            .highlight_symbol("> ");
+        frame.render_stateful_widget(table, table_area, &mut self.selection);
+        if narrow {
+            if let Some(entry) = self
+                .selection
+                .selected()
+                .and_then(|index| self.entries().get(index).copied())
+            {
+                let text = Text::from(vec![
+                    Line::raw(format!(
+                        "F: {} {}",
+                        kind(entry.file.as_ref()),
+                        value(entry.file.as_ref())
+                    )),
+                    Line::raw(format!(
+                        "R: {} {}",
+                        kind(entry.live.as_ref()),
+                        value(entry.live.as_ref())
+                    )),
+                ]);
+                frame.render_widget(Paragraph::new(text), details);
+            }
+        }
+        let controls = if self.busy.is_some() {
+            "Reading; wait | q: quit"
+        } else if self.must_refresh || self.error.is_some() || !self.has_snapshot {
+            "r: refresh before writing\nq: quit"
+        } else {
+            "a: apply  s: save\nj/k:row d:diff r:read q:quit"
+        };
+        frame.render_widget(Paragraph::new(controls), footer);
+    }
+
     fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
         let area = frame.area();
         self.can_confirm = false;
-        if area.width < 48 || area.height < 14 {
+        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
             return;
         }
@@ -454,6 +585,10 @@ impl App {
                 ])),
                 footer,
             );
+            return;
+        }
+        if area.height < 14 || area.width < 48 {
+            self.render_compact(frame, target);
             return;
         }
         let [title, status, table_area, details, footer] = Layout::vertical([
@@ -720,7 +855,7 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
             if event::poll(Duration::from_millis(100))? {
                 if let Event::Key(key) = event::read()? {
                     let size = terminal.size()?;
-                    if size.width < 48 || size.height < 14 {
+                    if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
                         app.can_confirm = false;
                     }
                     match app.handle(key) {
@@ -980,5 +1115,16 @@ mod tests {
         app.toggle_filter();
         assert!(!display(&mut app, 100, 24).contains("enabled"));
         assert!(display(&mut app, 30, 8).contains("terminal too small"));
+        app.toggle_filter();
+        let wide_short = display(&mut app, 100, 8);
+        assert!(wide_short.contains("File YAML"));
+        assert!(wide_short.contains("a: apply"));
+        assert!(!wide_short.contains("terminal too small"));
+        let narrow_short = display(&mut app, 40, 10);
+        assert!(narrow_short.contains("File"));
+        assert!(narrow_short.contains("Live"));
+        assert!(narrow_short.contains("F: double"));
+        assert!(narrow_short.contains("a: apply"));
+        assert!(!narrow_short.contains("terminal too small"));
     }
 }
