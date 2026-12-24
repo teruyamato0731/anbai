@@ -198,7 +198,7 @@ as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
 arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
 are shown together with a status marker: `=` same, `*` different, `!` type
-mismatch, `<` file only, `>` live only. A refresh runs off the terminal
+mismatch, `↑` file only, `↓` live only. A refresh runs off the terminal
 thread, and retains the previous snapshot while reading or on failure, explicitly
 marked stale. Preparing a sync keeps the comparison visible and replaces the
 shortcuts with a loading indicator until the confirmation is ready. The read

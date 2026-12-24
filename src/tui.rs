@@ -79,8 +79,8 @@ fn status_marker(status: Status) -> (&'static str, Style) {
         Status::Same => ("=", Color::Reset),
         Status::Different => ("*", Color::Yellow),
         Status::TypeMismatch => ("!", Color::Red),
-        Status::FileOnly => ("<", FILE_COLOR),
-        Status::LiveOnly => (">", LIVE_COLOR),
+        Status::FileOnly => ("↑", FILE_COLOR),
+        Status::LiveOnly => ("↓", LIVE_COLOR),
     };
     (symbol, Style::default().fg(color))
 }
@@ -1343,8 +1343,8 @@ mod tests {
             ("enabled", "="),
             ("gain", "*"),
             ("label", "!"),
-            ("limit", "<"),
-            ("use_sim_time", ">"),
+            ("limit", "↑"),
+            ("use_sim_time", "↓"),
         ] {
             let row = screen.lines().find(|line| line.contains(name)).unwrap();
             assert!(
