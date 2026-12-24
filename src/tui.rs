@@ -298,7 +298,11 @@ fn preview_text(description: &str) -> Text<'_> {
         description
             .lines()
             .map(|line| {
-                let style = if line.starts_with("  Before:") {
+                let style = if line.starts_with("Warning:") {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else if line.starts_with("  Before:") {
                     Style::default().fg(Color::Yellow)
                 } else if line.starts_with("  After:") {
                     Style::default()
@@ -2338,6 +2342,14 @@ mod tests {
         app.finish_execute(Ok("applied 1 parameter(s)".into()));
         app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
         assert_eq!(app.state_label(), "applied 1 parameter(s)");
+    }
+
+    #[test]
+    fn preview_warning_is_highlighted() {
+        let text = preview_text("Warning: Array resizing may remove item comments.");
+        let style = text.lines[0].style;
+        assert_eq!(style.fg, Some(Color::Yellow));
+        assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]

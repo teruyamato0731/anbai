@@ -90,7 +90,7 @@ impl Plan {
         };
         let mut description = String::new();
         if direction == Direction::Save && save::has_resize(&file, &changes) {
-            writeln!(&mut description, "{}\n", save::RESIZE_WARNING)?;
+            writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
         }
         for change in &changes {
             let current = original

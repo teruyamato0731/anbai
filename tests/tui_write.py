@@ -321,7 +321,8 @@ def test(directory):
         path.write_bytes(resized)
         term.refresh()
         term.prepare("save")
-        term.wait(b"1 parameter(s)", b"commands")
+        term.wait(b"1 parameter(s)", b"commands",
+                  b"Warning: Array resizing may remove item comments")
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"a: apply", b"s: save")
