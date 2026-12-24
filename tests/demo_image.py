@@ -57,6 +57,19 @@ def demo(direction):
         wait(b"retry_count")
         row = next(row.split() for row in screen.text().splitlines() if "retry_count" in row)
         assert row.index("retry_count") > 0 and row[row.index("retry_count") - 1] == "=", row
+        # The first two sorted rows contain a long name/string and an array.
+        # The normal demo can inspect both without changing its write plan.
+        os.write(master, b"\r")
+        wait(b"Parameter details", b"calibration.velocity_feedforward.reference_description",
+             b"File YAML (string)", b"Live ROS (string)", b"before applying new gains.")
+        os.write(master, b"\r")
+        wait(b"All parameters", b"a: apply")
+        os.write(master, b"j")
+        os.write(master, b"\r")
+        wait(b"Parameter details", b"calibration.velocity_samples",
+             b"File YAML (integer_array)", b"Live ROS (integer_array)", b"1016]")
+        os.write(master, b"\r")
+        wait(b"All parameters", b"a: apply")
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
              b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")

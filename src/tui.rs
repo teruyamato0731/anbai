@@ -49,6 +49,19 @@ struct Preview {
     scroll: PanelScroll,
 }
 
+enum ReadOnlyPanel {
+    Help(PanelScroll),
+    Detail { row: usize, scroll: PanelScroll },
+}
+
+impl ReadOnlyPanel {
+    fn scroll_mut(&mut self) -> &mut PanelScroll {
+        match self {
+            Self::Help(scroll) | Self::Detail { scroll, .. } => scroll,
+        }
+    }
+}
+
 #[derive(Default)]
 struct PanelScroll {
     offset: u16,
@@ -227,12 +240,13 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
+        ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
     ];
     let items = if wide {
         &items[..]
     } else {
-        &items[..items.len() - 1]
+        &items[..items.len() - 2]
     };
     let mut spans = Vec::new();
     let mut used = 0;
@@ -283,7 +297,7 @@ struct App {
     has_snapshot: bool,
     busy: Option<Job>,
     preview: Option<Preview>,
-    help: Option<PanelScroll>,
+    panel: Option<ReadOnlyPanel>,
     error: Option<String>,
     notice: Option<String>,
     must_refresh: bool,
@@ -299,7 +313,7 @@ impl App {
             has_snapshot: false,
             busy: None,
             preview: None,
-            help: None,
+            panel: None,
             error: None,
             notice: None,
             must_refresh: false,
@@ -477,20 +491,48 @@ impl App {
         let help_key = key.code == KeyCode::Char('?')
             && key.kind == KeyEventKind::Press
             && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
-        if let Some(help) = &mut self.help {
-            if help_key || (key.code == KeyCode::Esc && key.kind == KeyEventKind::Press) {
-                self.help = None;
+        if let Some(panel) = &mut self.panel {
+            let close_key = key.kind == KeyEventKind::Press
+                && (key.code == KeyCode::Esc
+                    || (matches!(panel, ReadOnlyPanel::Detail { .. })
+                        && key.code == KeyCode::Enter
+                        && key.modifiers == KeyModifiers::NONE)
+                    || (matches!(panel, ReadOnlyPanel::Help(_)) && help_key));
+            if close_key {
+                self.panel = None;
             } else {
                 match key.code {
-                    KeyCode::Down | KeyCode::Char('j') => help.down(),
-                    KeyCode::Up | KeyCode::Char('k') => help.up(),
+                    KeyCode::Down | KeyCode::Char('j') => panel.scroll_mut().down(),
+                    KeyCode::Up | KeyCode::Char('k') => panel.scroll_mut().up(),
                     _ => {}
                 }
             }
             return Action::None;
         }
         if help_key {
-            self.help = Some(PanelScroll::default());
+            self.panel = Some(ReadOnlyPanel::Help(PanelScroll::default()));
+            return Action::None;
+        }
+        if key.code == KeyCode::Enter
+            && key.kind == KeyEventKind::Press
+            && key.modifiers == KeyModifiers::NONE
+            && self.has_snapshot
+            && !self.must_refresh
+            && self.error.is_none()
+        {
+            if let Some(row) = self.selection.selected().and_then(|index| {
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| !self.differences_only || row.status != Status::Same)
+                    .nth(index)
+                    .map(|(row, _)| row)
+            }) {
+                self.panel = Some(ReadOnlyPanel::Detail {
+                    row,
+                    scroll: PanelScroll::default(),
+                });
+            }
             return Action::None;
         }
         let count = self.entries().len();
@@ -748,8 +790,13 @@ impl App {
             );
             return;
         }
-        if let Some(help) = &mut self.help {
-            render_help(frame, help);
+        if let Some(panel) = &mut self.panel {
+            match panel {
+                ReadOnlyPanel::Help(scroll) => render_help(frame, scroll),
+                ReadOnlyPanel::Detail { row, scroll } => {
+                    render_detail(frame, &self.rows[*row], scroll);
+                }
+            }
             return;
         }
         self.render_comparison(frame, target, path);
@@ -762,6 +809,7 @@ s        Save: File <- Live\n\
 d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
+Enter    Parameter details\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
 Enter/y  Confirm\n\
@@ -774,6 +822,86 @@ Status symbols:\n\
 ↓  Live only";
 
 fn render_help(frame: &mut Frame, scroll: &mut PanelScroll) {
+    render_read_only_panel(
+        frame,
+        "Keyboard help",
+        Text::raw(HELP_TEXT),
+        "?/Esc: close | j/k: scroll",
+        scroll,
+    );
+}
+
+fn detail_value(value: &str) -> Line<'static> {
+    // Avoid an unbounded scroll panel for unusually large remote values.
+    const MAX_BYTES: usize = 32 * 1024;
+    let mut end = value.len().min(MAX_BYTES);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut spans = vec![Span::raw(value[..end].to_owned())];
+    if end < value.len() {
+        spans.push(Span::styled(
+            " … [truncated]",
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn detail_field(label: &'static str, color: Color, field: Option<&Field>) -> Vec<Line<'static>> {
+    let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    match field {
+        Some(field) => vec![
+            Line::styled(format!("{label} ({})", field.kind), style),
+            if field.kind == "not_set" {
+                Line::raw("(not set)")
+            } else {
+                detail_value(&field.value)
+            },
+        ],
+        None => vec![Line::styled(format!("{label} (absent)"), style)],
+    }
+}
+
+fn detail_text(row: &ComparisonRow) -> Text<'static> {
+    let (marker, style) = status_marker(row.status);
+    let name = row.name.escape_debug().to_string();
+    let mut lines = vec![
+        detail_value(&name),
+        Line::styled(
+            format!("{marker} {}", row.status.label().replace('_', " ")),
+            style,
+        ),
+        Line::default(),
+    ];
+    lines.extend(detail_field("File YAML", FILE_COLOR, row.file.as_ref()));
+    lines.push(Line::default());
+    lines.extend(detail_field("Live ROS", LIVE_COLOR, row.live.as_ref()));
+    Text::from(lines)
+}
+
+fn render_detail(frame: &mut Frame, row: &ComparisonRow, scroll: &mut PanelScroll) {
+    let controls = if frame.area().width < 40 {
+        "Enter/Esc:close j/k:scroll"
+    } else {
+        "Enter/Esc: close | j/k: scroll"
+    };
+    render_read_only_panel(
+        frame,
+        "Parameter details",
+        detail_text(row),
+        controls,
+        scroll,
+    );
+}
+
+fn render_read_only_panel(
+    frame: &mut Frame,
+    heading: &'static str,
+    text: Text<'_>,
+    controls: &'static str,
+    scroll: &mut PanelScroll,
+) {
     let [title, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(2),
@@ -781,14 +909,14 @@ fn render_help(frame: &mut Frame, scroll: &mut PanelScroll) {
     ])
     .areas(frame.area());
     frame.render_widget(
-        Paragraph::new("Keyboard help").style(
+        Paragraph::new(heading).style(
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
         title,
     );
-    let message = Paragraph::new(HELP_TEXT).wrap(Wrap { trim: false });
+    let message = Paragraph::new(text).wrap(Wrap { trim: false });
     let total = message.line_count(body.width);
     scroll.fit(total, body.height);
     frame.render_widget(message.scroll((scroll.offset, 0)), body);
@@ -796,12 +924,12 @@ fn render_help(frame: &mut Frame, scroll: &mut PanelScroll) {
         "{}/{total}",
         (usize::from(scroll.offset) + usize::from(body.height)).min(total)
     );
-    let [controls, indicator] = Layout::horizontal([
+    let [controls_area, indicator] = Layout::horizontal([
         Constraint::Min(1),
         Constraint::Length(position.len() as u16 + 1),
     ])
     .areas(footer);
-    frame.render_widget(Paragraph::new("?/Esc: close | j/k: scroll"), controls);
+    frame.render_widget(Paragraph::new(controls), controls_area);
     frame.render_widget(Paragraph::new(position).right_aligned(), indicator);
 }
 
@@ -1167,11 +1295,86 @@ mod tests {
         assert!(end.contains("Live only"));
         assert!(app.handle(key(KeyCode::Esc)) == Action::None);
         assert_eq!(app.selected_name().as_deref(), Some("second"));
-        assert!(app.help.is_none());
+        assert!(app.panel.is_none());
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
         app.begin_refresh();
         app.handle(key(KeyCode::Char('?')));
-        assert!(app.help.is_none());
+        assert!(app.panel.is_none());
+    }
+
+    #[test]
+    fn selected_parameter_details_preserve_filter_and_never_write() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut row = entry("long.parameter.name", Status::TypeMismatch);
+        row.file = Some(Field {
+            kind: "string",
+            value: "\"-3\"".into(),
+        });
+        row.live = Some(Field {
+            kind: "integer",
+            value: "-3".into(),
+        });
+        app.finish_refresh(Ok(vec![entry("first", Status::Same), row]));
+        app.toggle_filter();
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        let full = display(&mut app, 80, 24);
+        assert!(full.contains("Parameter details"));
+        assert!(full.contains("long.parameter.name"));
+        assert!(full.contains("type mismatch"));
+        assert!(full.contains("File YAML (string)"));
+        assert!(full.contains("\"-3\""));
+        assert!(full.contains("Live ROS (integer)"));
+        assert!(!app.can_confirm);
+        for code in [
+            KeyCode::Char('a'),
+            KeyCode::Char('s'),
+            KeyCode::Char('r'),
+            KeyCode::Char('y'),
+            KeyCode::Char('n'),
+            KeyCode::Char('d'),
+        ] {
+            assert!(app.handle(key(code)) == Action::None);
+        }
+        display(&mut app, 32, 5);
+        for _ in 0..40 {
+            app.handle(key(KeyCode::Down));
+        }
+        let end = display(&mut app, 32, 5);
+        assert!(end.contains("Live ROS (integer)"));
+        assert!(end.contains("-3"));
+        assert!(app.handle(key(KeyCode::Esc)) == Action::None);
+        assert!(app.panel.is_none());
+        assert!(app.differences_only);
+        assert_eq!(app.selected_name().as_deref(), Some("long.parameter.name"));
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        assert!(app.panel.is_none());
+    }
+
+    #[test]
+    fn parameter_details_distinguish_absence_and_not_set_and_bound_large_values() {
+        let mut row = entry("unset", Status::LiveOnly);
+        row.file = None;
+        row.live = Some(Field {
+            kind: "not_set",
+            value: String::new(),
+        });
+        let text = detail_text(&row);
+        let line_text = |line: &Line<'_>| -> String {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        let lines: Vec<_> = text.lines.iter().map(line_text).collect();
+        assert!(lines.iter().any(|line| line == "File YAML (absent)"));
+        assert!(lines.iter().any(|line| line == "Live ROS (not_set)"));
+        assert!(lines.iter().any(|line| line == "(not set)"));
+        let large = "あ".repeat(20_000);
+        let displayed = line_text(&detail_value(&large));
+        assert!(displayed.ends_with(" … [truncated]"));
+        assert!(displayed.len() < large.len());
     }
 
     #[test]
@@ -1184,6 +1387,9 @@ mod tests {
         assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
         assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        assert!(matches!(app.panel, Some(ReadOnlyPanel::Detail { .. })));
+        assert!(app.handle(key(KeyCode::Esc)) == Action::None);
+        assert!(app.panel.is_none());
         app.busy = Some(Job::Execute);
         assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
         app.finish_execute(Err("write outcome unknown".into()));
