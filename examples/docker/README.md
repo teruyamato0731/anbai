@@ -3,11 +3,9 @@
 Try anbai with ROS 2 Lyrical and a disposable parameter node, without
 installing ROS 2 or Rust on your host.
 
-Authenticate to the private GHCR package
-([GitHub documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)):
+Run the [demo image](https://github.com/teruyamato0731/anbai/pkgs/container/anbai-demo):
 
 ```sh
-docker login ghcr.io
 docker run --rm -it --network none --pull always ghcr.io/teruyamato0731/anbai-demo:main-lyrical
 ```
 
@@ -16,7 +14,9 @@ docker run --rm -it --network none --pull always ghcr.io/teruyamato0731/anbai-de
 | `d` | Toggle differences |
 | `a` | Apply YAML values to the node |
 | `s` | Save node values to YAML |
-| `y` / `n` | Confirm / cancel a proposed change |
+| `Enter` / `y` | Confirm a proposed change |
+| `Esc` / `n` | Cancel a proposed change |
+| `?` | Keyboard help |
 | `r` | Refresh |
 | `q` | Quit |
 
@@ -42,7 +42,7 @@ value. Apply/save are expected to reject the invalid plan in that scenario.
 For an existing image, append `/usr/local/bin/anbai-demo statuses` to the Docker
 run command.
 
-The local image is separate from the registry image. No merge, push, or registry login is needed.
+The local image is separate from the registry image. No merge or push is needed.
 
 The build uses Docker BuildKit cache mounts for downloaded Cargo crates and
 compiled dependencies. Editing application source normally rebuilds anbai
