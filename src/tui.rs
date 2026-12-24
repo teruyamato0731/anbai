@@ -143,7 +143,11 @@ fn confirmation_controls(width: u16) -> Line<'static> {
     let (confirm, cancel, scroll) = if width < 54 {
         ("Enter/y:write", " Esc:no", " j/k:scroll")
     } else {
-        ("Enter/y: confirm write", " | n/Esc: cancel", " | j/k: scroll")
+        (
+            "Enter/y: confirm write",
+            " | n/Esc: cancel",
+            " | j/k: scroll",
+        )
     };
     let mut spans = vec![
         Span::styled(
@@ -1198,7 +1202,10 @@ mod tests {
                 kind: KeyEventKind::Release,
                 ..key
             }));
-            assert!(!confirmation_key(KeyEvent::new(code, KeyModifiers::CONTROL)));
+            assert!(!confirmation_key(KeyEvent::new(
+                code,
+                KeyModifiers::CONTROL
+            )));
         }
         assert!(!confirmation_key(KeyEvent::new(
             KeyCode::Char('a'),
