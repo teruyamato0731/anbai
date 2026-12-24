@@ -350,6 +350,9 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
             let source = source.as_ref().ok_or("missing source snapshot")?;
             let changes = save::plan(&file, &live)?;
             let candidate = preview::save_candidate(source.text(), target, &changes)?;
+            if save::has_resize(&file, &changes) {
+                writeln!(out, "Warning: {}", save::RESIZE_WARNING)?;
+            }
             if mode == WriteMode::DryRun {
                 writeln!(
                     out,

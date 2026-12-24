@@ -192,9 +192,20 @@ def test():
             assert path.read_bytes() == plain
             assert run("fetch", TARGET).stdout == before
 
+        # Resizing commented arrays is allowed; only the rewritten array's
+        # item comments may disappear, not outer comments or other parameters.
+        commented = golden.replace(b"      - 42\r\n", b"      - 42 # last\r\n      - 9 # removed\r\n")
+        path.write_bytes(commented)
+        dry = run("save", path, TARGET, "-n").stdout
+        assert "dry-run: 1 parameter(s); file not saved" in dry
+        assert "may remove item comments" in dry
+        assert path.read_bytes() == commented
+        assert "saved 1 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert path.read_bytes() == plain
+        assert run("fetch", TARGET).stdout == before
+
         for bad, reason in (
             (source.replace(b"gain: 1.25 #", b"gain: 1 #"), "type mismatch"),
-            (source.replace(b"      - 3\r\n", b"      - 3\r\n      - 4\r\n"), "item comments"),
             (source.replace(b"gains: [0.0, 1.5, 0.25]", b"gains: [0.0, 1.5, 2.5e-1]"), "canonical decimal"),
             (source.replace(b"labels: ['old',", b"labels: [old,"), "unsupported changed source form"),
             (source.replace(b"limit: 1", b"missing: 1"), "missing on node"),

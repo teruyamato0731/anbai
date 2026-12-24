@@ -165,13 +165,14 @@ string arrays of unchanged length can also be saved: only the changed elements'
 scalar spans are replaced, preserving surrounding YAML, comments and quoting
 style in both flow and block sequences. Changed elements must use the same
 scalar subset as above (including quoted strings); unchanged elements need
-not be rewritten. Simple flow and block arrays without item comments can also
-change length; unchanged positional values keep their original tokens, and
-new elements use canonical scalar tokens. Length changes with ambiguous
-item comments or unsupported sequence formatting are refused rather than
-rewriting the comments. Empty arrays, byte arrays, new parameters and type
-changes are not supported. The native parser must reproduce all desired typed values, including signed zero and
-unchanged parameters and other exact nodes.
+not be rewritten. Flow and block arrays can also change length. The save
+operation preserves existing tokens and item comments where possible; if a
+sequence must be rewritten, comments inside that array may be removed.
+The CLI and TUI warn before confirming a length change. Comments outside
+the affected array are preserved. Empty arrays, byte arrays, new parameters
+and type changes are not supported. The native parser must reproduce all
+desired typed values, including signed zero and unchanged parameters and
+other exact nodes.
 An empty plan does not replace the file.
 
 This first Linux implementation requires an existing bounded regular file

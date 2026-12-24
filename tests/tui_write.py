@@ -316,7 +316,7 @@ def test(directory):
         term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == golden and cli("fetch", TARGET) == live
 
-        # A comment-free length change uses the same confirmation flow.
+        # A length change uses the same confirmation flow and warns about item comments.
         resized = golden.replace(b'commands: ["old"]', b'commands: ["old", "extra"]')
         path.write_bytes(resized)
         term.refresh()

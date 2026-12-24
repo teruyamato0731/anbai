@@ -424,7 +424,7 @@ fn save_value(value: &ParameterValue) -> Result<Value> {
 
 // Resize only a simple sequence whose inter-element trivia is entirely
 // delimiters and whitespace. Never guess the ownership of an item comment.
-fn resize_array(
+fn resize_simple_array(
     source: &str,
     span: &Range<usize>,
     members: &[ScalarLocation],
@@ -502,13 +502,26 @@ fn resize_array(
         }
     }
     let separator = separator.unwrap_or(&default_separator);
+    let replacement = render_array_members(source, members, old, new, separator, 0)?;
+    Ok((first.span.start..last.span.end, replacement))
+}
+
+fn render_array_members(
+    source: &str,
+    members: &[ScalarLocation],
+    old: &[Value],
+    new: &[Value],
+    separator: &str,
+    start: usize,
+) -> Result<String> {
     let mut replacement = String::new();
-    for (index, value) in new.iter().enumerate() {
-        if index != 0 {
+    for (index, value) in new.iter().enumerate().skip(start) {
+        if index != start {
             replacement.push_str(separator);
         }
-        if old.get(index) == Some(value) {
-            replacement.push_str(&source[members[index].span.clone()]);
+        let original = members.get(index).and_then(|m| source.get(m.span.clone()));
+        if old.get(index) == Some(value) && original.is_some_and(|s| !s.contains(['\r', '\n'])) {
+            replacement.push_str(original.ok_or("missing array member")?);
         } else {
             let style = match value {
                 Value::String(_) => match members.get(index).map(|m| m.style) {
@@ -517,13 +530,81 @@ fn resize_array(
                 },
                 _ => ScalarStyle::Plain,
             };
-            replacement.push_str(&save_token(value, style)?);
+            // Canonical double quotes also represent control characters and line breaks.
+            let token = save_token(value, style).or_else(|error| {
+                if matches!(value, Value::String(_)) && style == ScalarStyle::SingleQuoted {
+                    save_token(value, ScalarStyle::DoubleQuoted)
+                } else {
+                    Err(error)
+                }
+            })?;
+            replacement.push_str(&token);
         }
         if replacement.len() > MAX_BYTES {
             return Err("candidate too large".into());
         }
     }
-    Ok((first.span.start..last.span.end, replacement))
+    Ok(replacement)
+}
+
+// Keep the byte-local fast path, and otherwise render only the target
+// sequence. Item comments may be removed when there is no safe correspondence.
+// Appending an unchanged prefix can preserve even item comments.
+fn resize_array(
+    source: &str,
+    span: &Range<usize>,
+    members: &[ScalarLocation],
+    old: &[Value],
+    new: &[Value],
+) -> Result<(Range<usize>, String)> {
+    if let Ok(edit) = resize_simple_array(source, span, members, old, new) {
+        return Ok(edit);
+    }
+    let first = members.first().ok_or("missing array member")?;
+    let last = members.last().ok_or("missing array member")?;
+    let sequence = source.get(span.clone()).ok_or("invalid array span")?;
+    let append = new.len() > old.len() && new.starts_with(old);
+    if sequence.starts_with('[') && sequence.ends_with(']') {
+        let suffix = source
+            .get(last.span.end..span.end - 1)
+            .ok_or("invalid array end")?;
+        if append && matches!(suffix.trim(), "" | ",") {
+            let appended = render_array_members(source, members, old, new, ", ", old.len())?;
+            return Ok((last.span.end..last.span.end, format!(", {appended}")));
+        }
+        let body = render_array_members(source, members, old, new, ", ", 0)?;
+        return Ok((span.start + 1..span.end - 1, body));
+    }
+
+    // A block sequence starts with an ordinary indented dash. Preserve the
+    // first dash, and end strictly before the last item's line terminator.
+    let line_start = source[..first.span.start].rfind('\n').map_or(0, |i| i + 1);
+    let leading = &source[line_start..first.span.start];
+    let (indent, marker) = leading
+        .split_once('-')
+        .ok_or("unsupported block sequence")?;
+    if !indent.bytes().all(|b| b == b' ') || marker.is_empty() || !marker.bytes().all(|b| b == b' ')
+    {
+        return Err("unsupported block sequence".into());
+    }
+    let newline = if line_start >= 2 && source.as_bytes()[line_start - 2] == b'\r' {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let separator = format!("{newline}{indent}-{marker}");
+    let tail = source[last.span.end..].split('\n').next().unwrap_or("");
+    let tail = tail.strip_suffix('\r').unwrap_or(tail);
+    if !(tail.trim().is_empty() || tail.trim_start().starts_with('#')) {
+        return Err("unsupported block sequence end".into());
+    }
+    let line_end = last.span.end + tail.len();
+    if append {
+        let appended = render_array_members(source, members, old, new, &separator, old.len())?;
+        return Ok((line_end..line_end, format!("{separator}{appended}")));
+    }
+    let body = render_array_members(source, members, old, new, &separator, 0)?;
+    Ok((first.span.start..line_end, body))
 }
 
 fn collect_edits(
@@ -737,17 +818,16 @@ mod tests {
 
         let mut edits = Vec::new();
         let different_length = Value::Array(9, vec![Value::String("new".into())]);
-        assert!(
-            collect_edits(
-                source,
-                &map["/n"]["block"],
-                &old,
-                &different_length,
-                &mut edits
-            )
-            .is_err()
-        );
-        assert!(edits.is_empty());
+        collect_edits(
+            source,
+            &map["/n"]["block"],
+            &old,
+            &different_length,
+            &mut edits,
+        )
+        .unwrap();
+        let resized = replace_many(source, edits).unwrap();
+        assert!(resized.contains("      - 'new'\r\n/other:"));
     }
 
     #[test]
@@ -797,21 +877,33 @@ mod tests {
     }
 
     #[test]
-    fn resize_refuses_item_comments() {
-        for source in [
-            "/n:\n  ros__parameters:\n    a: [1, # keep\n        2]\n",
-            "/n:\n  ros__parameters:\n    a:\n      - 1\n      # keep\n      - 2\n",
-            "/n:\n  ros__parameters:\n    a:\n      - 1\n      - 2 # keep\n",
+    fn resize_preserves_comments_when_appending_and_rewrites_other_cases() {
+        for (source, appended, reduced) in [
+            (
+                "/n:\n  ros__parameters:\n    a: [1, # keep\n        2] # outer\n",
+                "/n:\n  ros__parameters:\n    a: [1, # keep\n        2, 3] # outer\n",
+                "/n:\n  ros__parameters:\n    a: [1] # outer\n",
+            ),
+            (
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1 # keep\n      - 2 # keep two\n    b: 9\n",
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1 # keep\n      - 2 # keep two\n      - 3\n    b: 9\n",
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1\n    b: 9\n",
+            ),
         ] {
             let old = Value::Array(7, vec![Value::Int(1), Value::Int(2)]);
-            let new = Value::Array(7, vec![Value::Int(1)]);
             let map = origins(source).unwrap();
-            let mut edits = Vec::new();
-            assert!(
-                collect_edits(source, &map["/n"]["a"], &old, &new, &mut edits).is_err(),
-                "{source}"
-            );
-            assert!(edits.is_empty());
+            for (new, expected) in [
+                (
+                    Value::Array(7, vec![Value::Int(1), Value::Int(2), Value::Int(3)]),
+                    appended,
+                ),
+                (Value::Array(7, vec![Value::Int(1)]), reduced),
+            ] {
+                let mut edits = Vec::new();
+                collect_edits(source, &map["/n"]["a"], &old, &new, &mut edits).unwrap();
+                assert_eq!(replace_many(source, edits).unwrap(), expected);
+                origins(expected).unwrap();
+            }
         }
     }
 
