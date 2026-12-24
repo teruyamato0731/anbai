@@ -30,34 +30,37 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check anonymous registry access
-        run: bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
       - name: Build and verify the disposable demo image
         uses: ./.github/actions/build-demo
         with:
           image: ${{ env.DEMO_IMAGE }}
   publish:
-    # Preview images only, from the private repository's main branch.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private
+    # Publish tested preview images only from the public repository's main branch.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
       packages: write
     concurrency:
-      group: anbai-private-demo-preview
+      group: anbai-demo-preview
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Verify that the existing demo package is public
+        run: |
+          set -euo pipefail
+          config=$(mktemp -d)
+          trap 'rm -rf -- "$config"' EXIT
+          # The package has independent visibility; never change it from CI.
+          docker --config "$config" manifest inspect "$DEMO_IMAGE:main-lyrical" >/dev/null
       - name: Build and verify the disposable demo image
         id: demo
         uses: ./.github/actions/build-demo
         with:
           image: ${{ env.DEMO_IMAGE }}
-      - name: Check private preview registry access
-        run: bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
       - name: Sign in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -74,4 +77,13 @@ jobs:
           while IFS= read -r tag; do
             docker push "$tag"
           done <<< "$TAGS"
-          bash examples/docker/check-private-package.sh "$DEMO_IMAGE"
+      - name: Verify anonymous access to the published tags
+        env:
+          TAGS: ${{ steps.demo.outputs.tags }}
+        run: |
+          set -euo pipefail
+          config=$(mktemp -d)
+          trap 'rm -rf -- "$config"' EXIT
+          while IFS= read -r tag; do
+            docker --config "$config" manifest inspect "$tag" >/dev/null
+          done <<< "$TAGS"
