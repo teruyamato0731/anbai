@@ -115,7 +115,11 @@ fn compact_types(entry: &ComparisonRow) -> String {
 fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
     let wide = width >= 54;
     let separator = if wide { " | " } else { " " };
-    let filter = if differences_only { "d: Diff" } else { "d: All" };
+    let filter = if differences_only {
+        "d: Diff"
+    } else {
+        "d: All"
+    };
     let items = [
         ("a: apply", direction_style(Direction::Apply)),
         ("s: save", direction_style(Direction::Save)),
@@ -528,10 +532,14 @@ impl App {
             } else {
                 "All parameters"
             };
-            table = table.block(Block::bordered().title(Span::styled(
-                format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            )));
+            table = table.block(
+                Block::bordered().title(Span::styled(
+                    format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )),
+            );
         }
         frame.render_stateful_widget(table, table_area, &mut self.selection);
         if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
@@ -1103,8 +1111,14 @@ mod tests {
         assert!(minimal.contains("double"));
         assert!(minimal.contains("a: apply"));
         assert!(!minimal.contains("anbai |"));
-        assert!(minimal.lines().last().unwrap().contains("q ..."), "{minimal}");
-        assert!(minimal.lines().last().unwrap().contains("d: All"), "{minimal}");
+        assert!(
+            minimal.lines().last().unwrap().contains("q ..."),
+            "{minimal}"
+        );
+        assert!(
+            minimal.lines().last().unwrap().contains("d: All"),
+            "{minimal}"
+        );
         assert!(!screen.contains("File: "));
         assert!(!screen.contains("Live: "));
         assert!(!minimal.contains("Snapshot ready"));
