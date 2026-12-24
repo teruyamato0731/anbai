@@ -46,16 +46,16 @@ enum Job {
 
 struct Preview {
     plan: Plan,
-    scroll: PreviewScroll,
+    scroll: PanelScroll,
 }
 
 #[derive(Default)]
-struct PreviewScroll {
+struct PanelScroll {
     offset: u16,
     max: u16,
 }
 
-impl PreviewScroll {
+impl PanelScroll {
     fn fit(&mut self, total: usize, height: u16) {
         // The plan is bounded to 32 KiB before display.
         self.max = u16::try_from(total.saturating_sub(usize::from(height))).unwrap_or(u16::MAX);
@@ -213,7 +213,7 @@ fn compact_types(entry: &ComparisonRow) -> String {
 }
 
 fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
-    let wide = width >= 54;
+    let wide = width >= 70;
     let separator = if wide { " | " } else { " " };
     let filter = if differences_only {
         "d: Diff"
@@ -226,11 +226,17 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         (filter, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
+        (if wide { "?: help" } else { "?" }, Style::default()),
         ("j/k: select", Style::default()),
     ];
+    let items = if wide {
+        &items[..]
+    } else {
+        &items[..items.len() - 1]
+    };
     let mut spans = Vec::new();
     let mut used = 0;
-    for (index, (label, style)) in items.into_iter().enumerate() {
+    for (index, &(label, style)) in items.iter().enumerate() {
         let prefix = if index == 0 { "" } else { separator };
         let reserve = if index + 1 < items.len() { 4 } else { 0 };
         if used + prefix.len() + label.len() + reserve > usize::from(width) {
@@ -277,6 +283,7 @@ struct App {
     has_snapshot: bool,
     busy: Option<Job>,
     preview: Option<Preview>,
+    help: Option<PanelScroll>,
     error: Option<String>,
     notice: Option<String>,
     must_refresh: bool,
@@ -292,6 +299,7 @@ impl App {
             has_snapshot: false,
             busy: None,
             preview: None,
+            help: None,
             error: None,
             notice: None,
             must_refresh: false,
@@ -360,7 +368,7 @@ impl App {
                 } else {
                     self.preview = Some(Preview {
                         plan,
-                        scroll: PreviewScroll::default(),
+                        scroll: PanelScroll::default(),
                     });
                     self.can_confirm = false;
                 }
@@ -466,6 +474,25 @@ impl App {
             }
             return Action::None;
         }
+        let help_key = key.code == KeyCode::Char('?')
+            && key.kind == KeyEventKind::Press
+            && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
+        if let Some(help) = &mut self.help {
+            if help_key || (key.code == KeyCode::Esc && key.kind == KeyEventKind::Press) {
+                self.help = None;
+            } else {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => help.down(),
+                    KeyCode::Up | KeyCode::Char('k') => help.up(),
+                    _ => {}
+                }
+            }
+            return Action::None;
+        }
+        if help_key {
+            self.help = Some(PanelScroll::default());
+            return Action::None;
+        }
         let count = self.entries().len();
         let index = self.selection.selected().unwrap_or(0);
         match key.code {
@@ -510,7 +537,7 @@ impl App {
                     .wrap(Wrap { trim: false }),
                 body,
             );
-            frame.render_widget(Paragraph::new("r: refresh | q: quit"), footer);
+            frame.render_widget(Paragraph::new("r: refresh | q: quit | ?: help"), footer);
             return;
         }
         // Reading replaces only the footer; do not resize the table to show
@@ -656,7 +683,7 @@ impl App {
                 Span::raw(" | q: quit"),
             ])
         } else if self.must_refresh || !self.has_snapshot {
-            Line::raw("r: refresh | q: quit")
+            Line::raw("r: refresh | q: quit | ?: help")
         } else {
             shortcut_line(area.width, self.differences_only)
         };
@@ -721,8 +748,61 @@ impl App {
             );
             return;
         }
+        if let Some(help) = &mut self.help {
+            render_help(frame, help);
+            return;
+        }
         self.render_comparison(frame, target, path);
     }
+}
+
+const HELP_TEXT: &str = "\
+a        Apply: File -> Live\n\
+s        Save: File <- Live\n\
+d        Toggle differences\n\
+r        Refresh\n\
+j/k, ↑↓  Select or scroll\n\
+q/Ctrl-C Quit\n\n\
+Apply / Save confirmation:\n\
+Enter/y  Confirm\n\
+Esc/n    Cancel\n\n\
+Status symbols:\n\
+=  Same\n\
+*  Different\n\
+!  Type mismatch\n\
+↑  File only\n\
+↓  Live only";
+
+fn render_help(frame: &mut Frame, scroll: &mut PanelScroll) {
+    let [title, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(2),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Paragraph::new("Keyboard help").style(
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        title,
+    );
+    let message = Paragraph::new(HELP_TEXT).wrap(Wrap { trim: false });
+    let total = message.line_count(body.width);
+    scroll.fit(total, body.height);
+    frame.render_widget(message.scroll((scroll.offset, 0)), body);
+    let position = format!(
+        "{}/{total}",
+        (usize::from(scroll.offset) + usize::from(body.height)).min(total)
+    );
+    let [controls, indicator] = Layout::horizontal([
+        Constraint::Min(1),
+        Constraint::Length(position.len() as u16 + 1),
+    ])
+    .areas(footer);
+    frame.render_widget(Paragraph::new("?/Esc: close | j/k: scroll"), controls);
+    frame.render_widget(Paragraph::new(position).right_aligned(), indicator);
 }
 
 fn render_plan(
@@ -730,7 +810,7 @@ fn render_plan(
     direction: Direction,
     count: usize,
     description: &str,
-    scroll: &mut PreviewScroll,
+    scroll: &mut PanelScroll,
 ) {
     let area = frame.area();
     let bordered = area.width >= 48 && area.height >= 10;
@@ -1053,6 +1133,48 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_help_is_read_only_and_scrolls_at_minimum_size() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.finish_refresh(Ok(vec![
+            entry("first", Status::Same),
+            entry("second", Status::Different),
+        ]));
+        app.handle(key(KeyCode::Down));
+        assert!(app.handle(key(KeyCode::Char('?'))) == Action::None);
+        let full = display(&mut app, 80, 24);
+        assert!(full.contains("Apply / Save confirmation:"));
+        assert!(full.contains("Enter/y  Confirm"));
+        assert!(full.contains("Esc/n    Cancel"));
+        let initial = display(&mut app, 32, 5);
+        assert!(initial.contains("Keyboard help"));
+        assert!(initial.contains("Apply: File -> Live"));
+        assert!(!app.can_confirm);
+        for code in [
+            KeyCode::Char('a'),
+            KeyCode::Char('s'),
+            KeyCode::Char('r'),
+            KeyCode::Enter,
+            KeyCode::Char('y'),
+            KeyCode::Char('n'),
+        ] {
+            assert!(app.handle(key(code)) == Action::None);
+        }
+        for _ in 0..40 {
+            app.handle(key(KeyCode::Down));
+        }
+        let end = display(&mut app, 32, 5);
+        assert!(end.contains("Live only"));
+        assert!(app.handle(key(KeyCode::Esc)) == Action::None);
+        assert_eq!(app.selected_name().as_deref(), Some("second"));
+        assert!(app.help.is_none());
+        assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
+        app.begin_refresh();
+        app.handle(key(KeyCode::Char('?')));
+        assert!(app.help.is_none());
+    }
+
+    #[test]
     fn no_write_shortcut_without_snapshot_or_while_busy() {
         let mut app = App::new();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -1252,7 +1374,7 @@ mod tests {
             .map(|index| format!("line {index}: {}", "日本語 test ".repeat(8)))
             .collect::<Vec<_>>()
             .join("\n");
-        let draw = |scroll: &mut PreviewScroll, width, height| {
+        let draw = |scroll: &mut PanelScroll, width, height| {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
                 .draw(|frame| render_plan(frame, Direction::Save, 2, &description, scroll))
@@ -1271,7 +1393,7 @@ mod tests {
                 buffer[(if width >= 48 && height >= 10 { 2 } else { 0 }, 0)].fg,
             )
         };
-        let mut scroll = PreviewScroll::default();
+        let mut scroll = PanelScroll::default();
         let (start, color) = draw(&mut scroll, 100, 12);
         assert!(start.starts_with("┌─CONFIRM Save:"));
         assert_eq!(color, FILE_COLOR);
@@ -1376,10 +1498,7 @@ mod tests {
         assert!(minimal.contains("double"));
         assert!(minimal.contains("a: apply"));
         assert!(!minimal.contains("anbai |"));
-        assert!(
-            minimal.lines().last().unwrap().contains("q ..."),
-            "{minimal}"
-        );
+        assert!(minimal.lines().last().unwrap().contains("q ?"), "{minimal}");
         assert!(
             minimal.lines().last().unwrap().contains("d: All"),
             "{minimal}"
