@@ -763,9 +763,9 @@ d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 q/Ctrl-C Quit\n\n\
-Confirmation only:\n\
-Enter/y  Confirm write\n\
-n/Esc    Cancel\n\n\
+Apply / Save confirmation:\n\
+Enter/y  Confirm\n\
+Esc/n    Cancel\n\n\
 Status symbols:\n\
 =  Same\n\
 *  Different\n\
@@ -1142,6 +1142,10 @@ mod tests {
         ]));
         app.handle(key(KeyCode::Down));
         assert!(app.handle(key(KeyCode::Char('?'))) == Action::None);
+        let full = display(&mut app, 80, 24);
+        assert!(full.contains("Apply / Save confirmation:"));
+        assert!(full.contains("Enter/y  Confirm"));
+        assert!(full.contains("Esc/n    Cancel"));
         let initial = display(&mut app, 32, 5);
         assert!(initial.contains("Keyboard help"));
         assert!(initial.contains("Apply: File -> Live"));
@@ -1151,6 +1155,8 @@ mod tests {
             KeyCode::Char('s'),
             KeyCode::Char('r'),
             KeyCode::Enter,
+            KeyCode::Char('y'),
+            KeyCode::Char('n'),
         ] {
             assert!(app.handle(key(code)) == Action::None);
         }
