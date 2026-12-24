@@ -993,8 +993,9 @@ mod tests {
             .find_map(|(y, line)| line.find("[9]").map(|x| (y, x)))
             .unwrap();
         assert_eq!(x1, x2);
-        let status1 = lines[y1].find('*').unwrap();
-        let status2 = lines[y2].find('!').unwrap();
+        // Buffer coordinates are cells, not UTF-8 byte offsets (the table has borders).
+        let status1 = lines[y1].chars().position(|c| c == '*').unwrap();
+        let status2 = lines[y2].chars().position(|c| c == '!').unwrap();
         assert_eq!(status1, status2);
         assert_eq!(buffer[(status1 as u16, y1 as u16)].fg, Color::Yellow);
         assert_eq!(buffer[(status2 as u16, y2 as u16)].fg, Color::Red);
