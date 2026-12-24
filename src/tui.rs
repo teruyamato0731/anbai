@@ -82,7 +82,10 @@ fn status_marker(status: Status) -> (&'static str, Style) {
         Status::FileOnly => ("↑", FILE_COLOR),
         Status::LiveOnly => ("↓", LIVE_COLOR),
     };
-    (symbol, Style::default().fg(color).add_modifier(Modifier::BOLD))
+    (
+        symbol,
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )
 }
 
 fn quit_key(key: KeyEvent) -> bool {
