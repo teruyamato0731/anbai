@@ -150,7 +150,7 @@ class Terminal:
     def refresh(self):
         self.press(b"r")
         self.wait(b"Refreshing")
-        self.wait(b"Snapshot", b"ready")
+        self.wait(b"a: apply", b"s: save")
         assert b"\x1b[2J" not in self.transcript, "refresh cleared the whole screen"
 
     def prepare(self, direction):
@@ -160,7 +160,7 @@ class Terminal:
 
     def __enter__(self):
         try:
-            self.wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready")
+            self.wait(b"All parameters", b"a: apply", b"s: save")
             return self
         except BaseException:
             if self.process.poll() is None:

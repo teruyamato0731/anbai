@@ -53,7 +53,7 @@ def demo(direction):
         raise AssertionError(f"{direction}: missing {tokens!r}: {screen.text()}\n{transcript[-3000:]!r}")
 
     try:
-        wait(b"MANUAL", b"SYNC", b"Snapshot", b"ready", b"gain", b"label")
+        wait(b"All parameters", b"a: apply", b"s: save", b"gain", b"label")
         wait(b"retry_count")
         row = next(row.split() for row in screen.text().splitlines() if "retry_count" in row)
         assert row[row.index("retry_count") + 1] in ("same", "="), row

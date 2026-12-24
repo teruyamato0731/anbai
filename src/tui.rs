@@ -87,29 +87,57 @@ fn types(entry: &ComparisonRow) -> String {
     }
 }
 
-fn selected_details(entry: &ComparisonRow) -> Text<'static> {
-    Text::from(vec![
-        Line::from(vec![
-            Span::raw(format!("{}: ", entry.name.escape_debug())),
-            Span::styled(entry.status.label(), status_style(entry.status)),
-        ]),
-        Line::from(vec![
-            Span::styled("File: ", Style::default().fg(Color::Cyan)),
-            Span::raw(format!(
-                "{:<13}  {}",
-                kind(entry.file.as_ref()),
-                value(entry.file.as_ref())
-            )),
-        ]),
-        Line::from(vec![
-            Span::styled("Live: ", Style::default().fg(Color::Magenta)),
-            Span::raw(format!(
-                "{:<13}  {}",
-                kind(entry.live.as_ref()),
-                value(entry.live.as_ref())
-            )),
-        ]),
-    ])
+fn compact_kind(kind: &str) -> &str {
+    match kind {
+        "integer" => "int",
+        "integer_array" => "int[]",
+        "double_array" => "f64[]",
+        "string" => "str",
+        "string_array" => "str[]",
+        "bool_array" => "bool[]",
+        "byte_array" => "byte[]",
+        other => other,
+    }
+}
+
+fn compact_types(entry: &ComparisonRow) -> String {
+    let file = compact_kind(kind(entry.file.as_ref()));
+    let live = compact_kind(kind(entry.live.as_ref()));
+    if file == live || entry.live.is_none() {
+        file.into()
+    } else if entry.file.is_none() {
+        live.into()
+    } else {
+        format!("{file}/{live}")
+    }
+}
+
+fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
+    let wide = width >= 54;
+    let separator = if wide { " | " } else { " " };
+    let filter = if differences_only { "d: Diff" } else { "d: All" };
+    let items = [
+        ("a: apply", direction_style(Direction::Apply)),
+        ("s: save", direction_style(Direction::Save)),
+        (filter, Style::default().fg(Color::Cyan)),
+        (if wide { "r: refresh" } else { "r" }, Style::default()),
+        (if wide { "q: quit" } else { "q" }, Style::default()),
+        ("j/k: select", Style::default()),
+    ];
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for (index, (label, style)) in items.into_iter().enumerate() {
+        let prefix = if index == 0 { "" } else { separator };
+        let reserve = if index + 1 < items.len() { 4 } else { 0 };
+        if used + prefix.len() + label.len() + reserve > usize::from(width) {
+            spans.push(Span::raw(" ..."));
+            break;
+        }
+        spans.push(Span::raw(prefix));
+        spans.push(Span::styled(label, style));
+        used += prefix.len() + label.len();
+    }
+    Line::from(spans)
 }
 
 fn preview_text(description: &str) -> Text<'_> {
@@ -370,9 +398,10 @@ impl App {
         Action::None
     }
 
-    fn render_compact(&mut self, frame: &mut Frame) {
+    fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path) {
         let area = frame.area();
-        if self.error.is_some() {
+        let narrow = area.width < 48;
+        if self.error.is_some() && (narrow || area.height < 8) {
             let [body, footer] =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
             frame.render_widget(
@@ -384,34 +413,48 @@ impl App {
             frame.render_widget(Paragraph::new("r: refresh | q: quit"), footer);
             return;
         }
-        let narrow = area.width < 48;
-        // A ready comparison needs no permanent title or status row.
-        // Keep transient write results and stale/read states visible.
+        // Keep the table anchored at the top. Only allocate space for status
+        // when there's useful transient information or a stale snapshot.
         let show_status =
             self.busy.is_some() || self.notice.is_some() || !self.has_snapshot || self.must_refresh;
-        let show_details = narrow && (!show_status || area.height > MIN_HEIGHT);
-        let [status, table_area, details, footer] = Layout::vertical([
-            Constraint::Length(if show_status { 1 } else { 0 }),
+        let status_height = if !show_status {
+            0
+        } else if area.height >= 10 && self.error.is_some() {
+            3
+        } else if area.height >= 8 && self.notice.is_some() {
+            2
+        } else {
+            1
+        };
+        let [table_area, status, footer] = Layout::vertical([
             Constraint::Min(2),
-            Constraint::Length(if show_details { 2 } else { 0 }),
+            Constraint::Length(status_height),
             Constraint::Length(1),
         ])
         .areas(area);
-        let filter = if self.differences_only { "Diff" } else { "All" };
         if show_status {
-            let color = if self.busy.is_some() || self.must_refresh {
+            let color = if self.error.is_some() {
+                Color::Red
+            } else if self.busy.is_some() || self.must_refresh {
                 Color::Yellow
             } else {
                 Color::Green
             };
-            let label = self.state_label().replace('\n', " | ");
+            let label = self.state_label();
+            let label = if status_height == 1 {
+                label.replace('\n', " | ")
+            } else {
+                label
+            };
             frame.render_widget(
-                Paragraph::new(label).style(Style::default().fg(color)),
+                Paragraph::new(label)
+                    .style(Style::default().fg(color))
+                    .wrap(Wrap { trim: false }),
                 status,
             );
         }
-        let rows: Vec<_> = self
-            .entries()
+        let entries = self.entries();
+        let rows: Vec<_> = entries
             .iter()
             .map(|entry| {
                 let short_status = match entry.status {
@@ -421,7 +464,7 @@ impl App {
                     Status::FileOnly => "F",
                     Status::LiveOnly => "R",
                 };
-                let mut cells = vec![
+                Row::new([
                     Cell::from(entry.name.escape_debug().to_string()),
                     Cell::from(if narrow {
                         short_status
@@ -429,73 +472,88 @@ impl App {
                         entry.status.label()
                     })
                     .style(status_style(entry.status)),
-                ];
-                if !narrow {
-                    cells.push(Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)));
-                }
-                cells.extend([
+                    Cell::from(if narrow {
+                        compact_types(entry)
+                    } else {
+                        types(entry)
+                    })
+                    .style(Style::default().fg(Color::Cyan)),
                     Cell::from(value(entry.file.as_ref()).to_owned()),
                     Cell::from(value(entry.live.as_ref()).to_owned()),
-                ]);
-                Row::new(cells)
+                ])
             })
             .collect();
         let (headers, widths) = if narrow {
             (
-                vec!["Parameter", "S", "File", "Live"],
-                vec![
-                    Constraint::Percentage(38),
+                ["Parameter", "S", "Type", "File", "Live"],
+                [
+                    Constraint::Fill(3),
                     Constraint::Length(1),
+                    Constraint::Length(6),
                     Constraint::Fill(1),
                     Constraint::Fill(1),
                 ],
             )
         } else {
             (
-                vec!["Parameter", "Status", "Type", "File YAML", "Live ROS"],
-                vec![
-                    Constraint::Percentage(25),
-                    Constraint::Percentage(18),
-                    Constraint::Percentage(19),
-                    Constraint::Percentage(19),
-                    Constraint::Percentage(19),
+                ["Parameter", "Status", "Type", "File YAML", "Live ROS"],
+                [
+                    Constraint::Fill(3),
+                    Constraint::Length(13),
+                    Constraint::Fill(2),
+                    Constraint::Fill(2),
+                    Constraint::Fill(2),
                 ],
             )
         };
-        let table = Table::new(rows, widths)
-            .header(Row::new(headers).style(Style::default().add_modifier(Modifier::BOLD)))
-            .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
+        let header = Row::new([
+            Cell::from(headers[0]),
+            Cell::from(headers[1]),
+            Cell::from(headers[2]),
+            Cell::from(headers[3]).style(Style::default().fg(Color::Cyan)),
+            Cell::from(headers[4]).style(Style::default().fg(Color::Magenta)),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD));
+        let mut table = Table::new(rows, widths)
+            .header(header)
+            .row_highlight_style(
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )
             .highlight_symbol("> ");
+        if !narrow && area.height >= 10 {
+            let filter = if self.differences_only {
+                "Differences only"
+            } else {
+                "All parameters"
+            };
+            table = table.block(Block::bordered().title(Span::styled(
+                format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            )));
+        }
         frame.render_stateful_widget(table, table_area, &mut self.selection);
-        if show_details {
-            if let Some(entry) = self
-                .selection
-                .selected()
-                .and_then(|index| self.entries().get(index).copied())
-            {
-                let text = Text::from(vec![
-                    Line::raw(format!(
-                        "F: {} {}",
-                        kind(entry.file.as_ref()),
-                        value(entry.file.as_ref())
-                    )),
-                    Line::raw(format!(
-                        "R: {} {}",
-                        kind(entry.live.as_ref()),
-                        value(entry.live.as_ref())
-                    )),
-                ]);
-                frame.render_widget(Paragraph::new(text), details);
-            }
+        if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
+            let message = if self.differences_only {
+                "No differences"
+            } else {
+                "No parameters"
+            };
+            let message_area = ratatui::layout::Rect::new(
+                table_area.x + 2,
+                table_area.y + if !narrow && area.height >= 10 { 2 } else { 1 },
+                table_area.width.saturating_sub(4),
+                1,
+            );
+            frame.render_widget(Paragraph::new(message), message_area);
         }
         let controls = if self.busy.is_some() {
-            "Reading; wait | q: quit".into()
+            Line::raw("Reading; wait | q: quit")
         } else if self.must_refresh || !self.has_snapshot {
-            "r: refresh | q: quit".into()
-        } else if narrow {
-            format!("a: apply s: save j/k d:{filter} r q")
+            Line::raw("r: refresh | q: quit")
         } else {
-            format!("a: apply s: save j/k:row d:{filter} r:read q:quit")
+            shortcut_line(area.width, self.differences_only)
         };
         frame.render_widget(Paragraph::new(controls), footer);
     }
@@ -621,131 +679,7 @@ impl App {
             );
             return;
         }
-        if area.height < 14 || area.width < 48 {
-            self.render_compact(frame);
-            return;
-        }
-        let [title, status, table_area, details, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Length(3),
-            Constraint::Min(3),
-            Constraint::Length(3),
-            Constraint::Length(2),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Paragraph::new(Text::from(vec![
-                Line::styled(
-                    "anbai | MANUAL SYNC",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Line::raw(format!("{path:?}  <->  {target}")),
-            ])),
-            title,
-        );
-        let state_color = if self.error.is_some() {
-            Color::Red
-        } else if self.busy.is_some() {
-            Color::Yellow
-        } else {
-            Color::Green
-        };
-        frame.render_widget(
-            Paragraph::new(self.state_label())
-                .style(Style::default().fg(state_color))
-                .wrap(Wrap { trim: false }),
-            status,
-        );
-
-        // Copy the compact UI strings into the table so selection may mutate
-        // while Ratatui lays out the visible rows. These are not edit plans.
-        let rows: Vec<_> = self
-            .entries()
-            .iter()
-            .map(|entry| {
-                Row::new([
-                    Cell::from(entry.name.escape_debug().to_string()),
-                    Cell::from(entry.status.label()).style(status_style(entry.status)),
-                    Cell::from(types(entry)).style(Style::default().fg(Color::Cyan)),
-                    Cell::from(value(entry.file.as_ref()).to_owned()),
-                    Cell::from(value(entry.live.as_ref()).to_owned()),
-                ])
-            })
-            .collect();
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Percentage(25),
-                Constraint::Percentage(18),
-                Constraint::Percentage(19),
-                Constraint::Percentage(19),
-                Constraint::Percentage(19),
-            ],
-        )
-        .header(
-            Row::new(["Parameter", "Status", "Type", "File YAML", "Live ROS"])
-                .style(Style::default().add_modifier(Modifier::BOLD)),
-        )
-        .block(
-            Block::bordered().title(Span::styled(
-                if self.differences_only {
-                    "Differences only"
-                } else {
-                    "All parameters"
-                },
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        )
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .highlight_symbol("> ");
-        frame.render_stateful_widget(table, table_area, &mut self.selection);
-
-        let entries = self.entries();
-        if let Some(entry) = self
-            .selection
-            .selected()
-            .and_then(|index| entries.get(index))
-        {
-            frame.render_widget(
-                Paragraph::new(selected_details(entry)).wrap(Wrap { trim: false }),
-                details,
-            );
-        } else if self.has_snapshot && entries.is_empty() {
-            let message = if self.differences_only {
-                "No differences"
-            } else {
-                "No parameters"
-            };
-            frame.render_widget(Paragraph::new(message), details);
-        }
-        let controls = if self.busy == Some(Job::Execute) {
-            "Write in progress; wait for result"
-        } else if self.busy.is_some() {
-            "Reading; wait for the snapshot | q/Ctrl-C: quit"
-        } else if self.must_refresh || self.error.is_some() || !self.has_snapshot {
-            "r: refresh before writing | q/Ctrl-C: quit"
-        } else {
-            "a: Apply File -> ROS | s: Save ROS -> File\nj/k: select | d: differences | r: refresh | q: quit"
-        };
-        if self.busy.is_none() && !self.must_refresh && self.error.is_none() && self.has_snapshot {
-            frame.render_widget(
-                Paragraph::new(Text::from(vec![
-                    Line::from(vec![
-                        Span::styled("a: Apply File -> ROS", direction_style(Direction::Apply)),
-                        Span::raw(" | "),
-                        Span::styled("s: Save ROS -> File", direction_style(Direction::Save)),
-                    ]),
-                    Line::raw("j/k: select | d: differences | r: refresh | q: quit"),
-                ])),
-                footer,
-            );
-        } else {
-            frame.render_widget(Paragraph::new(controls), footer);
-        }
+        self.render_comparison(frame, target, path);
     }
 }
 
@@ -1117,7 +1051,7 @@ mod tests {
         app.finish_refresh(Ok(vec![entry("new_gain", Status::Same)]));
         let screen = display(&mut app, 100, 24);
         assert!(screen.contains("new_gain"));
-        assert!(screen.contains("Snapshot ready"));
+        assert!(screen.contains("a: apply"));
         assert!(!screen.contains("old_gain"));
     }
 
@@ -1135,7 +1069,7 @@ mod tests {
         ]));
         let screen = display(&mut app, 100, 24);
         for label in [
-            "MANUAL SYNC",
+            "All parameters",
             "File YAML",
             "Live ROS",
             "enabled",
@@ -1157,7 +1091,7 @@ mod tests {
         let narrow_short = display(&mut app, 40, 10);
         assert!(narrow_short.contains("File"));
         assert!(narrow_short.contains("Live"));
-        assert!(narrow_short.contains("F: double"));
+        assert!(narrow_short.contains("double"));
         assert!(narrow_short.contains("a: apply"));
         assert!(!narrow_short.contains("terminal too small"));
         let minimal = display(&mut app, 32, 5);
@@ -1166,9 +1100,13 @@ mod tests {
             "{minimal}"
         );
         assert!(minimal.contains(app.selected_name().unwrap().as_str()));
-        assert!(minimal.contains("F: double"));
+        assert!(minimal.contains("double"));
         assert!(minimal.contains("a: apply"));
         assert!(!minimal.contains("anbai |"));
+        assert!(minimal.lines().last().unwrap().contains("q ..."), "{minimal}");
+        assert!(minimal.lines().last().unwrap().contains("d: All"), "{minimal}");
+        assert!(!screen.contains("File: "));
+        assert!(!screen.contains("Live: "));
         assert!(!minimal.contains("Snapshot ready"));
         assert!(display(&mut app, 32, 4).contains("terminal too small"));
         app.begin_refresh();
