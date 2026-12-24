@@ -1110,7 +1110,13 @@ mod tests {
             ("use_sim_time", ">"),
         ] {
             let row = screen.lines().find(|line| line.contains(name)).unwrap();
-            assert!(row.split_whitespace().skip_while(|word| *word != name).nth(1) == Some(marker), "{row}");
+            assert!(
+                row.split_whitespace()
+                    .skip_while(|word| *word != name)
+                    .nth(1)
+                    == Some(marker),
+                "{row}"
+            );
         }
         app.toggle_filter();
         assert!(!display(&mut app, 100, 24).contains("enabled"));
