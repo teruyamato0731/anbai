@@ -251,7 +251,7 @@ impl App {
             }
             Some(Job::RefreshAfterWrite) => {
                 return format!(
-                    "Refreshing after write (previous snapshot shown)\n{}",
+                    "Refreshing after write\n{}",
                     self.notice.as_deref().unwrap_or("write complete")
                 );
             }
@@ -302,6 +302,11 @@ impl App {
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
             return Action::Quit;
+        }
+        if matches!(self.busy, Some(Job::Prepare(_) | Job::RefreshAfterWrite)) {
+            // These transitions have their own screen; do not mutate the
+            // hidden comparison or accept a queued confirmation.
+            return Action::None;
         }
         if let Some(preview) = &mut self.preview {
             match key.code {
@@ -367,6 +372,47 @@ impl App {
         self.can_confirm = false;
         if area.width < 48 || area.height < 14 {
             frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
+            return;
+        }
+        // Keep the sync workflow on one screen until the final comparison
+        // is ready. In particular, never flash pre-write rows after success.
+        if let Some(job @ (Job::Prepare(_) | Job::Execute | Job::RefreshAfterWrite)) = self.busy {
+            let [title, body, footer] = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Min(3),
+                Constraint::Length(2),
+            ])
+            .areas(area);
+            let (heading, style, hint) = match job {
+                Job::Prepare(direction) => (
+                    format!("PREPARE: {}", direction.label()),
+                    direction_style(direction),
+                    "Reading a fresh plan; no write | q: quit",
+                ),
+                Job::Execute => (
+                    "SYNC IN PROGRESS".into(),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                    "Wait for the result; cannot cancel",
+                ),
+                Job::RefreshAfterWrite => (
+                    "SYNC COMPLETE".into(),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                    "Reading updated values | q: quit",
+                ),
+                Job::Refresh => unreachable!(),
+            };
+            frame.render_widget(Paragraph::new(heading).style(style), title);
+            frame.render_widget(
+                Paragraph::new(self.state_label())
+                    .block(Block::bordered())
+                    .wrap(Wrap { trim: false }),
+                body,
+            );
+            frame.render_widget(Paragraph::new(hint), footer);
             return;
         }
         if let Some(preview) = &self.preview {
@@ -859,6 +905,12 @@ mod tests {
         app.busy = Some(Job::RefreshAfterWrite);
         assert!(app.state_label().contains("Refreshing after write"));
         assert!(app.state_label().contains("applied 1 parameter(s)"));
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("SYNC COMPLETE"));
+        assert!(screen.contains("Refreshing after write"));
+        assert!(!screen.contains("File YAML"));
+        assert!(!screen.contains("different"));
+        assert!(!app.can_confirm);
         app.finish_refresh(Err("network error".into()));
         assert!(app.state_label().contains("stale snapshot"));
         assert!(app.state_label().contains("applied 1 parameter(s)"));
@@ -866,6 +918,38 @@ mod tests {
         app.begin_refresh();
         app.finish_refresh(Ok(vec![entry("a", Status::Same)]));
         assert!(!app.must_refresh);
+    }
+
+    #[test]
+    fn sync_transitions_hide_previous_values_and_disable_confirmation() {
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("old_gain", Status::Different)]));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for direction in [Direction::Apply, Direction::Save] {
+            app.busy = Some(Job::Prepare(direction));
+            let screen = display(&mut app, 100, 24);
+            assert!(screen.contains("PREPARE:"));
+            assert!(screen.contains("Preparing"));
+            assert!(!screen.contains("old_gain"));
+            assert!(!app.can_confirm);
+            assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+            assert!(app.handle(key(KeyCode::Char('q'))) == Action::Quit);
+        }
+        app.busy = Some(Job::Execute);
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("Write in progress"));
+        assert!(!screen.contains("old_gain"));
+        assert!(app.handle(key(KeyCode::Char('q'))) == Action::None);
+        app.finish_execute(Ok("applied 1 parameter(s)".into()));
+        app.busy = Some(Job::RefreshAfterWrite);
+        let screen = display(&mut app, 100, 24);
+        assert!(!screen.contains("old_gain"));
+        assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+        app.finish_refresh(Ok(vec![entry("new_gain", Status::Same)]));
+        let screen = display(&mut app, 100, 24);
+        assert!(screen.contains("new_gain"));
+        assert!(screen.contains("Snapshot ready"));
+        assert!(!screen.contains("old_gain"));
     }
 
     #[test]
