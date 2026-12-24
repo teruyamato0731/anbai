@@ -41,7 +41,8 @@ cp examples/robot.yaml "$work/robot.yaml"
    inspect the reversed direction and new value, then `y` to confirm.
    Wait for automatic refresh and inspect the file; only the gain token changed, and the
    comment should remain intact.
-5. Quit, stop the demo node with Ctrl-C, and remove the temporary directory
+5. Press Tab to select `/anbai_demo/drive` and compare its own `wheel_radius`. Apply and Save still affect just the selected node; Tab returns to the other node.
+6. Quit, stop the demo nodes with Ctrl-C, and remove the temporary directory
    when finished, if desired.
 
 To inspect all comparison statuses, copy `examples/robot-statuses.yaml` instead

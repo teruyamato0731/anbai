@@ -46,6 +46,15 @@ if ! grep -q '^ANBAI_DEMO_READY /anbai_demo/controller$' "$work/node.log"; then
     echo "Demo fixture did not start within 10 seconds" >&2
     exit 1
 fi
-anbai tui "$work/robot.yaml" /anbai_demo/controller
+if [[ "$fixture" == robot.yaml ]]; then
+    cp /opt/anbai-demo/sensors.yaml "$work/sensors.yaml"
+    anbai tui --file "$work/robot.yaml" --file "$work/sensors.yaml" --node /anbai_demo/controller
+else
+    anbai tui "$work/robot.yaml" /anbai_demo/controller
+fi
 printf '\n=== Final demo YAML (disposable) ===\n'
 cat "$work/robot.yaml"
+if [[ "$fixture" == robot.yaml ]]; then
+    printf '\n=== Final sensors YAML (disposable) ===\n'
+    cat "$work/sensors.yaml"
+fi

@@ -1,0 +1,4 @@
+# Second disposable YAML file.
+/anbai_demo/sensors:
+  ros__parameters:
+    scan_rate: 10.0

@@ -191,11 +191,28 @@ multi-file or nonlocal filesystem guarantee is provided.
 
 ```sh
 ./target/debug/anbai tui robot.yaml /robot/controller
+# Or choose a node from the file inside the TUI:
+./target/debug/anbai tui robot.yaml
+# Or select an explicit set of files:
+./target/debug/anbai tui --file robot.yaml --file sensors.yaml
 ```
 
 The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
-automatically; press `r` to read a fresh snapshot, `d` to show only differences,
+automatically. Use `1` (files), `2` (nodes), and `3` (parameters) to focus panels;
+`Tab` / Shift-Tab cycle available panels. With a small viewport, only the focused
+panel is shown; a single file with a single node keeps the parameter-only layout.
+Move the cursor with arrows or j/k, then Space (or Enter) to select a file or node.
+A mouse click focuses and highlights a row; the wheel moves the cursor or scrolls
+a read-only panel. Clicks do not change the active file/node or confirm a write.
+With multiple files, the selected file and exact YAML node form one target;
+files are not merged and a repeated node name in different files remains a
+separate target. Optional `--node` selects the initial node in the first file.
+Selecting a file reads its YAML nodes, not the live graph. Each apply/save
+targets exactly one file and node. Changing the pair discards the previous snapshot
+and reads the new target;
+it does not write to ROS or YAML. Press `r` to read a fresh snapshot,
+`d` to show only differences,
 arrow keys or `j`/`k` to select, `Enter` to inspect the selected parameter,
 and `q` or Ctrl-C to quit. Parameter details show the name, status, both types
 and values, including absent and not-set values separately. Scroll with `j`/`k`
@@ -213,7 +230,7 @@ shortcuts with a loading indicator until the confirmation is ready. The read
 is not an atomic snapshot. There is no automatic refresh
 or synchronization and no per-parameter edit control.
 
-- Press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
+- In the parameters panel, press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
   (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
   exact target and before/after values; scroll with j/k or arrows.

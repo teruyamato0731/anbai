@@ -24,7 +24,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE /fully/qualified/node | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai tui --file FILE [--file FILE ...] [--node /fully/qualified/node] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -42,7 +42,7 @@ enum Command<'a> {
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
-    Tui(&'a str, &'a str),
+    Tui(Vec<&'a str>, Option<&'a str>),
     Apply(&'a str, &'a str, WriteMode),
     Save(&'a str, &'a str, WriteMode),
     Preview(&'a str, &'a str, &'a str, &'a str),
@@ -74,7 +74,33 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
         {
             Ok(Command::Save(path, fqn, WriteMode::Yes))
         }
-        ["tui", path, fqn] if valid_fqn(fqn) => Ok(Command::Tui(path, fqn)),
+        ["tui", path] if !path.starts_with('-') => Ok(Command::Tui(vec![path], None)),
+        ["tui", path, fqn] if !path.starts_with('-') && valid_fqn(fqn) => {
+            Ok(Command::Tui(vec![path], Some(fqn)))
+        }
+        ["tui", "--file", ..] => {
+            let mut files = Vec::new();
+            let mut target = None;
+            let mut options = args[1..].chunks_exact(2);
+            for option in &mut options {
+                match option {
+                    ["--file", file] if !file.is_empty() && !file.starts_with("--") => {
+                        if files.contains(file) {
+                            return Err("duplicate TUI file");
+                        }
+                        files.push(*file);
+                    }
+                    ["--node", name] if target.is_none() && valid_fqn(name) => {
+                        target = Some(*name);
+                    }
+                    _ => return Err("expected --file FILE or --node /fully/qualified/node"),
+                }
+            }
+            if files.is_empty() || !options.remainder().is_empty() {
+                return Err("expected --file FILE or --node /fully/qualified/node");
+            }
+            Ok(Command::Tui(files, target))
+        }
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
         ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) => {
             Ok(Command::Compare(path, fqn, true))
@@ -422,8 +448,8 @@ fn main() -> ExitCode {
         }
     };
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let result = if let Command::Tui(path, target) = command {
-        tui::run(std::path::Path::new(path), target)
+    let result = if let Command::Tui(files, target) = command {
+        tui::run(&files, target)
     } else {
         run(command, io::stdout().lock(), interactive)
     };
@@ -460,8 +486,29 @@ mod tests {
         }
         assert_eq!(
             parse(&["tui", "robot.yaml", "/robot/controller"]),
-            Ok(Command::Tui("robot.yaml", "/robot/controller"))
+            Ok(Command::Tui(vec!["robot.yaml"], Some("/robot/controller")))
         );
+        assert_eq!(
+            parse(&["tui", "robot.yaml"]),
+            Ok(Command::Tui(vec!["robot.yaml"], None))
+        );
+        assert_eq!(
+            parse(&[
+                "tui",
+                "--file",
+                "robot.yaml",
+                "--file",
+                "drive.yaml",
+                "--node",
+                "/drive"
+            ]),
+            Ok(Command::Tui(
+                vec!["robot.yaml", "drive.yaml"],
+                Some("/drive")
+            ))
+        );
+        assert!(parse(&["tui", "--file", "robot.yaml", "--file", "robot.yaml"]).is_err());
+        assert!(parse(&["tui", "--file"]).is_err());
         assert!(parse(&["tui", "robot.yaml", "relative"]).is_err());
         assert!(parse(&["tui", "robot.yaml", "/robot/controller", "-y"]).is_err());
         assert_eq!(

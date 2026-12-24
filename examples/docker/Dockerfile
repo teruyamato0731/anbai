@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nano \
 LABEL org.opencontainers.image.source="https://github.com/teruyamato0731/anbai" \
       org.opencontainers.image.description="Disposable anbai ROS 2 parameter synchronization demo"
 COPY --from=build /out/anbai /usr/local/bin/anbai
-COPY examples/demo_node.py examples/robot.yaml examples/robot-statuses.yaml /opt/anbai-demo/
+COPY examples/demo_node.py examples/robot.yaml examples/robot-statuses.yaml examples/sensors.yaml /opt/anbai-demo/
 COPY --chmod=755 examples/docker/demo.sh /usr/local/bin/anbai-demo
 ENV HOME=/tmp EDITOR=nano
 USER 65534:65534

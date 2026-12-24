@@ -244,6 +244,12 @@ fn typed(path: &Path, origins: &Origins) -> Result<Values> {
     Ok(maps)
 }
 
+// List exact selectors from the bounded source using the same origin rules
+// as comparison. Typed ROS validation still occurs before reading a target.
+pub(super) fn node_names(path: &Path) -> Result<Vec<String>> {
+    Ok(origins(&read_source(path)?)?.into_keys().collect())
+}
+
 pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
     read_text(&read_source(path)?, node)
 }
