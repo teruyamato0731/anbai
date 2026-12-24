@@ -26,6 +26,8 @@ def fixture():
         "gain": 1e-8, "zero": -0.0, "label": '012\n試験"\\',
         "quoted": "it's ready", "enabled": True, "limit": -(2**63),
         "unchanged": [1, 2], "live_only": 42,
+        "flags": [True, False], "counts": [-2**63, 2, 42],
+        "gains": [-0.0, 1.5, 1e-8], "labels": ["it's ready", "keep", 'new: [x]'],
     }.items():
         target.declare_parameter(name, value)
     race = Node("race", namespace="/save_test", start_parameter_services=False)
@@ -99,11 +101,19 @@ def test():
               '    label: "old" # 試験\r\n    gain: 1.25 # comment\r\n'
               "    zero: 0.0\r\n    quoted: 'old'\r\n    enabled: false\r\n"
               "    limit: 1\r\n    unchanged: [1, 2]\r\n"
+              "    flags: [false, false] # flags\r\n"
+              "    counts:\r\n      - 1 # first\r\n      - 2 # keep\r\n      - 3\r\n"
+              "    gains: [0.0, 1.5, 0.25] # preserve\r\n"
+              "    labels: ['old', \"keep\", \"old\"] # labels\r\n"
               f"{SIBLING}:\r\n  ros__parameters:\r\n    gain: 1.25\r\n").encode()
     golden = source.replace(b'label: "old"', 'label: "012\\n試験\\"\\\\"'.encode()).replace(
         b"gain: 1.25 # comment", b"gain: 0.00000001 # comment").replace(
         b"zero: 0.0", b"zero: -0.0").replace(b"quoted: 'old'", b"quoted: 'it''s ready'").replace(
-        b"enabled: false", b"enabled: true").replace(b"limit: 1", b"limit: -9223372036854775808")
+        b"enabled: false", b"enabled: true").replace(b"limit: 1", b"limit: -9223372036854775808").replace(
+        b"flags: [false, false]", b"flags: [true, false]").replace(
+        b"- 1 # first", b"- -9223372036854775808 # first").replace(b"- 3\r\n", b"- 42\r\n").replace(
+        b"gains: [0.0, 1.5, 0.25]", b"gains: [-0.0, 1.5, 0.00000001]").replace(
+        b"labels: ['old', \"keep\", \"old\"]", b"labels: ['it''s ready', \"keep\", \"new: [x]\"]")
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "robot.yaml"
         path.write_bytes(source)
@@ -111,7 +121,7 @@ def test():
         original = path.stat()
         before = run("fetch", TARGET).stdout
         dry = run("save", path, TARGET, "--dry-run").stdout
-        assert "dry-run: 6 parameter(s); file not saved" in dry
+        assert "dry-run: 10 parameter(s); file not saved" in dry
         assert run("save", "-n", path, TARGET).stdout == dry
         assert path.read_bytes() == source and path.stat().st_ino == original.st_ino
         assert "confirmation requires a terminal" in run("save", path, TARGET, input="yes\n", success=False).stderr
@@ -121,7 +131,7 @@ def test():
         assert "YAML source changed since preview" in terminal(path, "yes", 1, lambda: path.write_bytes(stale))
         assert path.read_bytes() == stale
         path.write_bytes(source)
-        assert "saved 6 parameter(s)" in terminal(path, "yes", 0)
+        assert "saved 10 parameter(s)" in terminal(path, "yes", 0)
         assert path.read_bytes() == golden, (path.read_bytes(), golden)
         assert path.stat().st_mode & 0o777 == 0o640
         assert path.stat().st_ino != original.st_ino
@@ -131,27 +141,27 @@ def test():
         assert "different" not in run("compare", path, TARGET).stdout
         assert before == run("fetch", TARGET).stdout
         path.write_bytes(source)
-        assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert "saved 10 parameter(s)" in run("save", path, TARGET, "-y").stdout
         assert path.read_bytes() == golden
-        # Round trip through both public commands with the same typed scalar
+        # Round trip through both public commands with the same typed scalar and array
         # values and formatting, keeping the input YAML and other node intact.
         original_path = path.with_name("original.yaml")
         original_path.write_bytes(source)
         golden_path = path.with_name("saved.yaml")
         golden_path.write_bytes(golden)
-        assert "applied 6 parameter(s)" in run("apply", original_path, TARGET, "-y").stdout
+        assert "applied 10 parameter(s)" in run("apply", original_path, TARGET, "-y").stdout
         changed_live = run("fetch", TARGET).stdout
         assert changed_live != before
         assert '"gain"\tdouble\t1.25' in changed_live
         assert '"zero"\tdouble\t0.0' in changed_live
         assert '"label"\tstring\t"old"' in changed_live
         assert '"live_only"\tinteger\t42' in changed_live
-        assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert "saved 10 parameter(s)" in run("save", path, TARGET, "-y").stdout
         assert path.read_bytes() == source
         assert run("fetch", TARGET).stdout == changed_live
-        assert "applied 6 parameter(s)" in run("apply", golden_path, TARGET, "-y").stdout
+        assert "applied 10 parameter(s)" in run("apply", golden_path, TARGET, "-y").stdout
         assert run("fetch", TARGET).stdout == before
-        assert "saved 6 parameter(s)" in run("save", path, TARGET, "-y").stdout
+        assert "saved 10 parameter(s)" in run("save", path, TARGET, "-y").stdout
         assert path.read_bytes() == golden
         assert "no changes; no request sent" in run("apply", path, TARGET).stdout
         assert "no changes; file not saved" in run("save", path, TARGET).stdout
@@ -164,7 +174,8 @@ def test():
 
         for bad, reason in (
             (source.replace(b"gain: 1.25 #", b"gain: 1 #"), "type mismatch"),
-            (source.replace(b"unchanged: [1, 2]", b"unchanged: [1, 3]"), "changed scalars only"),
+            (source.replace(b"unchanged: [1, 2]", b"unchanged: [1, 3, 4]"), "array length changes"),
+            (source.replace(b"gains: [0.0, 1.5, 0.25]", b"gains: [0.0, 1.5, 2.5e-1]"), "canonical decimal"),
             (source.replace(b"limit: 1", b"missing: 1"), "missing on node"),
             (source.replace(b"gain: 1.25 #", b"gain: 1.25e0 #"), "canonical decimal"),
         ):
