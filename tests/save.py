@@ -172,9 +172,29 @@ def test():
         assert sorted(p.name for p in Path(directory).iterdir()) == [path.name]
         print("ANBAI_APPLY_SAVE_ROUND_TRIP_PASS")
 
+        # Both length directions, all four types, flow and block, CRLF,
+        # an unrelated node and outer comments preserved.
+        plain = golden.replace(b" # first", b"").replace(b" # keep\r\n", b"\r\n")
+        for resized in (
+            plain.replace(b"flags: [true, false]", b"flags: [true]").replace(
+                b"      - 42\r\n", b"").replace(
+                b"gains: [-0.0, 1.5, 0.00000001]", b"gains: [-0.0]").replace(
+                b', "new: [x]"', b''),
+            plain.replace(b"flags: [true, false]", b"flags: [true, false, true]").replace(
+                b"      - 42\r\n", b"      - 42\r\n      - 9\r\n").replace(
+                b"gains: [-0.0, 1.5, 0.00000001]", b"gains: [-0.0, 1.5, 0.00000001, 5.0]").replace(
+                b', "new: [x]"', b', "new: [x]", "extra"'),
+        ):
+            path.write_bytes(resized)
+            assert "dry-run: 4 parameter(s); file not saved" in run("save", path, TARGET, "-n").stdout
+            assert path.read_bytes() == resized
+            assert "saved 4 parameter(s)" in run("save", path, TARGET, "-y").stdout
+            assert path.read_bytes() == plain
+            assert run("fetch", TARGET).stdout == before
+
         for bad, reason in (
             (source.replace(b"gain: 1.25 #", b"gain: 1 #"), "type mismatch"),
-            (source.replace(b"unchanged: [1, 2]", b"unchanged: [1, 3, 4]"), "array length changes"),
+            (source.replace(b"      - 3\r\n", b"      - 3\r\n      - 4\r\n"), "item comments"),
             (source.replace(b"gains: [0.0, 1.5, 0.25]", b"gains: [0.0, 1.5, 2.5e-1]"), "canonical decimal"),
             (source.replace(b"labels: ['old',", b"labels: [old,"), "unsupported changed source form"),
             (source.replace(b"limit: 1", b"missing: 1"), "missing on node"),

@@ -316,13 +316,16 @@ def test(directory):
         term.wait(b"a: apply", b"s: save")
         assert path.read_bytes() == golden and cli("fetch", TARGET) == live
 
-        # A length change cannot become a save plan.
-        invalid = golden.replace(b'commands: ["old"]', b'commands: ["new", "extra"]')
-        path.write_bytes(invalid)
+        # A comment-free length change uses the same confirmation flow.
+        resized = golden.replace(b'commands: ["old"]', b'commands: ["old", "extra"]')
+        path.write_bytes(resized)
         term.refresh()
-        term.press(b"s")
-        term.wait(b"array length changes", b"file not saved")
-        assert path.read_bytes() == invalid and cli("fetch", TARGET) == live
+        term.prepare("save")
+        term.wait(b"1 parameter(s)", b"commands")
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"a: apply", b"s: save")
+        assert path.read_bytes() == golden and cli("fetch", TARGET) == live
 
         # A rejected atomic request is reported rather than retried.
         rejected = golden.replace(b"gain: 3.0", b"gain: 11.0")

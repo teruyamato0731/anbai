@@ -2,7 +2,7 @@
 
 anbai (塩梅) is a ROS 2 parameter tool. It inspects the live ROS graph,
 reads node parameters, compares YAML to live parameters, and can preview a local YAML scalar edit without saving it.
-It can explicitly apply validated typed YAML values to an existing node. It can also save validated live scalar and fixed-length array values back to an existing YAML file. It does not require a companion node on the target.
+It can explicitly apply validated typed YAML values to an existing node. It can also save validated live scalar and array values back to an existing YAML file. It does not require a companion node on the target.
 
 ## Build and run
 
@@ -165,9 +165,12 @@ string arrays of unchanged length can also be saved: only the changed elements'
 scalar spans are replaced, preserving surrounding YAML, comments and quoting
 style in both flow and block sequences. Changed elements must use the same
 scalar subset as above (including quoted strings); unchanged elements need
-not be rewritten. Array length changes, empty arrays,
-byte arrays, new parameters and type changes are not supported. The native
-parser must reproduce all desired typed values, including signed zero and
+not be rewritten. Simple flow and block arrays without item comments can also
+change length; unchanged positional values keep their original tokens, and
+new elements use canonical scalar tokens. Length changes with ambiguous
+item comments or unsupported sequence formatting are refused rather than
+rewriting the comments. Empty arrays, byte arrays, new parameters and type
+changes are not supported. The native parser must reproduce all desired typed values, including signed zero and
 unchanged parameters and other exact nodes.
 An empty plan does not replace the file.
 

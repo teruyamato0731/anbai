@@ -40,9 +40,9 @@ pub(super) fn plan(file: &Parameters, live: &Parameters) -> Result<Vec<Parameter
                     .into());
                 }
             };
-            if lengths.is_some_and(|(old, new)| old == 0 || old != new) {
+            if lengths.is_some_and(|(old, new)| old == 0 || new == 0) {
                 return Err(format!(
-                    "parameter {name:?}: array length changes are not supported; file not saved"
+                    "parameter {name:?}: empty arrays cannot be saved; file not saved"
                 )
                 .into());
             }
