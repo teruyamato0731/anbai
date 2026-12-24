@@ -197,13 +197,14 @@ The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
 arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
-are shown together with the comparison status. A refresh runs off the terminal
+are shown together with a status marker: `=` same, `*` different, `!` type
+mismatch, `<` file only, `>` live only. A refresh runs off the terminal
 thread, and retains the previous snapshot while reading or on failure, explicitly
 marked stale. The read is not an atomic snapshot. There is no automatic refresh
 or synchronization and no per-parameter edit control.
 
 - Press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
-  (Live ROS → File YAML). The worker reads a fresh typed plan of **all** file
+  (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
   exact target and before/after values; scroll with j/k or arrows.
 - Only a deliberate `y` key confirms; `n` or Escape cancels. Enter and repeated
