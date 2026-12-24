@@ -196,7 +196,9 @@ multi-file or nonlocal filesystem guarantee is provided.
 The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
 automatically; press `r` to read a fresh snapshot, `d` to show only differences,
-arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. File and live values
+arrow keys or `j`/`k` to select, and `q` or Ctrl-C to quit. Press `?` for a
+read-only keyboard and status-symbol guide; scroll with `j`/`k` or the arrow
+keys and close with `?` or Esc. The guide cannot initiate writes. File and live values
 are shown together with a status marker before the parameter name: `=` same,
 `*` different, `!` type
 mismatch, `↑` file only, `↓` live only. A refresh runs off the terminal
