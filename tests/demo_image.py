@@ -71,6 +71,12 @@ def demo(direction):
              b"File YAML (integer_array)", b"Live ROS (integer_array)", b"1016]")
         os.write(master, b"\r")
         wait(b"All parameters", b"a: apply")
+        # Exercise the bundled editor itself, without modifying the fixture.
+        if direction == "apply":
+            os.write(master, b"e")
+            wait(b"GNU nano", raw=True)
+            os.write(master, b"\x18")  # Ctrl-X, exit without editing.
+            wait(b"All parameters", b"a: apply", b"Editor closed")
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
              b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
@@ -103,7 +109,8 @@ def demo(direction):
 
 if __name__ == "__main__":
     assert os.getuid() != 0, "demo runs as root"
-    assert shutil.which("vi"), "the demo must provide its default editor"
+    assert os.environ.get("EDITOR") == "nano"
+    assert shutil.which("nano"), "the demo must provide its default editor"
     demo("apply")
     demo("save")
     print("ANBAI_DEMO_IMAGE_PASS")
