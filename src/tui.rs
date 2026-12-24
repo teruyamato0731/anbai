@@ -878,7 +878,7 @@ s        Save: File <- Live\n\
 d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
-Enter    Select item / parameter details\n\
+Enter    Parameter details / select item\n\
 1/2/3    Files / Nodes / Parameters\n\
 Tab      Cycle panels\n\
 e        Edit YAML in external editor\n\
