@@ -13,6 +13,7 @@ docker run --rm -it --network none --pull always ghcr.io/teruyamato0731/anbai-de
 | --- | --- |
 | `d` | Toggle differences |
 | `Enter` | Inspect the selected parameter |
+| `e` | Edit the disposable YAML in vi |
 | `a` | Apply YAML values to the node |
 | `s` | Save node values to YAML |
 | `Enter` / `y` | Confirm a proposed change |
@@ -40,7 +41,10 @@ mise run demo:statuses  # build and show all five comparison statuses
 The normal demo includes a long calibration parameter name and string, plus
 an integer sample array. Select either calibration row with the arrow keys and
 press Enter to view its details; Enter or Esc returns to the comparison.
-Both values match, so the demo still permits both apply and save. The statuses demo shows a matching
+Both values match, so the demo still permits both apply and save. Press `e`
+to try the bundled minimal vi editor, then save and quit (`:wq`) or quit
+without saving (`:q!`). The returned comparison is refreshed; no ROS write
+occurs until you explicitly Apply. The statuses demo shows a matching
 value, a different value, a type mismatch, a file-only value and a live-only
 value. Apply/save are expected to reject the invalid plan in that scenario.
 For an existing image, append `/usr/local/bin/anbai-demo statuses` to the Docker

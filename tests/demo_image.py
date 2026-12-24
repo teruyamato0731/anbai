@@ -4,6 +4,7 @@ import fcntl
 import os
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import termios
@@ -102,6 +103,7 @@ def demo(direction):
 
 if __name__ == "__main__":
     assert os.getuid() != 0, "demo runs as root"
+    assert shutil.which("vi"), "the demo must provide its default editor"
     demo("apply")
     demo("save")
     print("ANBAI_DEMO_IMAGE_PASS")

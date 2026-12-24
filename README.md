@@ -230,6 +230,15 @@ or synchronization and no per-parameter edit control.
   no automatic retry or rollback is attempted. Race windows and the lack of
   compare-and-set still apply. Use disposable fixtures first.
 
+Press `e` from the idle comparison to open the YAML file in an external editor.
+The first nonempty `VISUAL` or `EDITOR` command is used (default: `vi`).
+For a graphical editor, configure it to wait until the file is closed, for
+example `EDITOR='code --wait'`. The TUI restores the terminal while the editor
+runs and reads a fresh snapshot when it exits, including on nonzero exit.
+Editing does not apply any values to ROS; use an explicit Apply afterward.
+The shortcut is unavailable in the confirmation/help/detail panels or during
+an in-flight operation.
+
 If quitting during a read, terminal restoration precedes waiting for the
 bounded current read to finish. The supported ROS distributions/platform remain
 Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and

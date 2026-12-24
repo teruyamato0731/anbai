@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import struct
 import subprocess
 import sys
@@ -20,13 +21,17 @@ def fetch():
     return subprocess.check_output(["/anbai", "fetch", TARGET], text=True, timeout=15)
 
 
-def tui(path, quit_key, refresh=False):
+def tui(path, quit_key, refresh=False, editor=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
     initial = termios.tcgetattr(slave)
+    env = {**os.environ, "TERM": "xterm-256color"}
+    if editor is not None:
+        env["VISUAL"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(editor))} --check"
+        env["EDITOR"] = "false"
     process = subprocess.Popen(
         ["/anbai", "tui", str(path), TARGET], stdin=slave, stdout=slave, stderr=slave,
-        env={**os.environ, "TERM": "xterm-256color"},
+        env=env,
     )
     transcript = bytearray()
     screen = Screen(110, 24)
@@ -70,21 +75,32 @@ def tui(path, quit_key, refresh=False):
         os.write(master, key)
 
     try:
+        fetch_before = fetch() if editor is not None else None
         wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
                  b"1.0", b"1.25", b"! count", "↑ file_extra".encode(), "↓ label".encode(), b"* gain")
         press(b"\r")
         wait_for(b"Parameter details", b"bits", b"File YAML (absent)",
                  b"Live ROS (bool_array)", b"[true, false]")
-        press(b"asrynd")
+        press(b"asrynde")
         wait_for(b"Parameter details", b"Live ROS (bool_array)")
         press(b"\r")
         wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
         wait_for(b"Keyboard help", b"Apply: File -> Live", b"Parameter details", b"Live only")
-        press(b"asr\r")
+        press(b"asre\r")
         wait_for(b"Keyboard help", b"Live only")
         press(b"?")
         wait_for(b"All parameters", b"a: apply", b"s: save")
+        if editor is not None:
+            original = path.read_bytes()
+            press(b"e")
+            wait_for(b"Editor closed", b"3.5", b"1.25", b"a: apply")
+            assert path.read_bytes() == original.replace(b"gain: 1.0", b"gain: 3.5")
+            assert fetch_before == fetch()
+            press(b"e")
+            wait_for(b"Editor exited (exit status: 7)", b"1.0", b"1.25", b"a: apply")
+            assert path.read_bytes() == original
+            assert fetch_before == fetch()
         if refresh:
             original = path.read_bytes()
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
@@ -119,14 +135,31 @@ def tui(path, quit_key, refresh=False):
 
 def test():
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "robot.yaml"
+        path = Path(directory) / "robot 'test;$.yaml"
         source = (
             b"/test/controller:\n  ros__parameters:\n"
             b"    gain: 1.0\n    count: \"-3\"\n    enabled: true\n    file_extra: 5\n"
         )
         path.write_bytes(source)
         before = fetch()
-        tui(path, b"q", refresh=True)
+        editor = Path(directory) / "test editor.py"
+        editor.write_text(
+            "import sys, termios\n"
+            "from pathlib import Path\n"
+            "assert sys.argv[1] == '--check'\n"
+            "assert len(sys.argv) == 3\n"
+            "assert termios.tcgetattr(0)[3] & termios.ICANON\n"
+            "assert termios.tcgetattr(0)[3] & termios.ECHO\n"
+            f"assert sys.argv[2] == {str(path)!r}\n"
+            "path = Path(sys.argv[2])\n"
+            "original = path.read_text()\n"
+            "if 'gain: 1.0' in original:\n"
+            "    path.write_text(original.replace('gain: 1.0', 'gain: 3.5'))\n"
+            "else:\n"
+            "    path.write_text(original.replace('gain: 3.5', 'gain: 1.0'))\n"
+            "    sys.exit(7)\n"
+        )
+        tui(path, b"q", refresh=True, editor=editor)
         tui(path, b"\x03")
         assert fetch() == before
         assert path.read_bytes() == source
