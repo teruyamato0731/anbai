@@ -13,6 +13,7 @@ docker run --rm -it --network none --pull always ghcr.io/teruyamato0731/anbai-de
 | --- | --- |
 | `d` | Toggle differences |
 | `Enter` | Inspect the selected parameter |
+| `Tab` | Select a node in the YAML file |
 | `e` | Edit the disposable YAML in nano |
 | `a` | Apply YAML values to the node |
 | `s` | Save node values to YAML |
@@ -41,7 +42,9 @@ mise run demo:statuses  # build and show all five comparison statuses
 The normal demo includes a long calibration parameter name and string, plus
 an integer sample array. Select either calibration row with the arrow keys and
 press Enter to view its details; Enter or Esc returns to the comparison.
-Both values match, so the demo still permits both apply and save. Press `e`
+Both values match, so the demo still permits both apply and save. Press Tab
+and select `/anbai_demo/drive` to try a second node, then Tab again to return
+to `/anbai_demo/controller`. Each write affects only the current node. Press `e`
 to try the bundled nano editor. Save with Ctrl+O, Enter and exit with
 Ctrl+X (or exit without saving). The returned comparison is refreshed; no ROS write
 occurs until you explicitly Apply. The statuses demo shows a matching

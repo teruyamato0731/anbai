@@ -24,7 +24,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE /fully/qualified/node | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
+const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -42,7 +42,7 @@ enum Command<'a> {
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
-    Tui(&'a str, &'a str),
+    Tui(&'a str, Option<&'a str>),
     Apply(&'a str, &'a str, WriteMode),
     Save(&'a str, &'a str, WriteMode),
     Preview(&'a str, &'a str, &'a str, &'a str),
@@ -74,7 +74,8 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
         {
             Ok(Command::Save(path, fqn, WriteMode::Yes))
         }
-        ["tui", path, fqn] if valid_fqn(fqn) => Ok(Command::Tui(path, fqn)),
+        ["tui", path] => Ok(Command::Tui(path, None)),
+        ["tui", path, fqn] if valid_fqn(fqn) => Ok(Command::Tui(path, Some(fqn))),
         ["compare", path, fqn] if valid_fqn(fqn) => Ok(Command::Compare(path, fqn, false)),
         ["compare", path, fqn, "--differences-only"] if valid_fqn(fqn) => {
             Ok(Command::Compare(path, fqn, true))
@@ -460,7 +461,11 @@ mod tests {
         }
         assert_eq!(
             parse(&["tui", "robot.yaml", "/robot/controller"]),
-            Ok(Command::Tui("robot.yaml", "/robot/controller"))
+            Ok(Command::Tui("robot.yaml", Some("/robot/controller")))
+        );
+        assert_eq!(
+            parse(&["tui", "robot.yaml"]),
+            Ok(Command::Tui("robot.yaml", None))
         );
         assert!(parse(&["tui", "robot.yaml", "relative"]).is_err());
         assert!(parse(&["tui", "robot.yaml", "/robot/controller", "-y"]).is_err());

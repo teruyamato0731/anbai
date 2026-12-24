@@ -1,6 +1,7 @@
 """A parameter-only ROS 2 node for trying anbai; no hardware or actuators."""
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
 
 
 def main():
@@ -16,13 +17,20 @@ def main():
         "verify the final calibration checkpoint before applying new gains.",
     )
     node.declare_parameter("calibration.velocity_samples", list(range(1001, 1017)))
+    drive = Node("drive", namespace="/anbai_demo")
+    drive.declare_parameter("wheel_radius", 0.08)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(drive)
     print("ANBAI_DEMO_READY /anbai_demo/controller", flush=True)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
+        drive.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 

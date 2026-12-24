@@ -77,6 +77,30 @@ def demo(direction):
             wait(b"GNU nano", raw=True)
             os.write(master, b"\x18")  # Ctrl-X, exit without editing.
             wait(b"All parameters", b"a: apply", b"Editor closed")
+        # Switch to the sibling node, apply only its own YAML parameters,
+        # and return to the controller without carrying its snapshot or plan.
+        if direction == "apply":
+            os.write(master, b"\t")
+            wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
+            os.write(master, b"j\r")
+            wait(b"All parameters", b"wheel_radius", b"0.08", b"0.09", b"a: apply")
+            assert "gain" not in screen.text()
+            # Cancel a node picker after moving its cursor; stay on drive.
+            os.write(master, b"\t")
+            wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
+            os.write(master, b"k")
+            os.write(master, b"\x1b")
+            wait(b"All parameters", b"wheel_radius", b"a: apply")
+            os.write(master, b"a")
+            wait(b"CONFIRM", b"1 parameter(s)", b"wheel_radius", b"/anbai_demo/drive")
+            os.write(master, b"y")
+            wait(b"applied 1 parameter(s)")
+            wait(b"a: apply", b"s: save")
+            os.write(master, b"\t")
+            wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
+            os.write(master, b"k\r")
+            wait(b"All parameters", b"gain", b"1.25", b"a: apply")
+            assert "wheel_radius" not in screen.text()
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
              b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
@@ -91,6 +115,7 @@ def demo(direction):
         final = bytes(transcript).split(b"=== Final demo YAML (disposable) ===", 1)[1]
         assert b"# example gain" in final
         assert b"retry_count: 3 # same as live" in final
+        assert b"wheel_radius: 0.09" in final
         if direction == "apply":
             assert b'gain: 1.0' in final and b'enabled: true' in final and b'label: "file"' in final
         else:

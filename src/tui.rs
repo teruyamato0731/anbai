@@ -3,7 +3,7 @@
 use crate::{
     Result,
     compare::{ComparisonRow, Field, Status},
-    comparison_snapshot,
+    comparison_snapshot, preview,
     write::{Direction, Plan},
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -12,7 +12,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Cell, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
     env,
@@ -34,6 +34,7 @@ enum Action {
     None,
     Refresh,
     Edit,
+    SelectNode,
     Prepare(Direction),
     Execute,
     Quit,
@@ -243,6 +244,7 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
+        (if wide { "Tab: node" } else { "Tab" }, Style::default()),
         (if wide { "e: edit" } else { "e" }, Style::default()),
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
@@ -250,7 +252,7 @@ fn shortcut_line(width: u16, differences_only: bool) -> Line<'static> {
     let items = if wide {
         &items[..]
     } else {
-        &items[..items.len() - 3]
+        &items[..items.len() - 4]
     };
     let mut spans = Vec::new();
     let mut used = 0;
@@ -306,6 +308,7 @@ struct App {
     notice: Option<String>,
     must_refresh: bool,
     can_confirm: bool,
+    show_target: bool,
 }
 
 impl App {
@@ -322,6 +325,7 @@ impl App {
             notice: None,
             must_refresh: false,
             can_confirm: false,
+            show_target: false,
         }
     }
 
@@ -552,6 +556,11 @@ impl App {
             KeyCode::Char('r') if key.kind == KeyEventKind::Press && self.busy.is_none() => {
                 return Action::Refresh;
             }
+            KeyCode::Tab
+                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
+            {
+                return Action::SelectNode;
+            }
             KeyCode::Char('e')
                 if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
             {
@@ -579,6 +588,17 @@ impl App {
     fn render_comparison(&mut self, frame: &mut Frame, target: &str, path: &Path) {
         let area = frame.area();
         let narrow = area.width < 48;
+        let area = if self.show_target && (narrow || area.height < 10) {
+            let [node, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+            frame.render_widget(
+                Paragraph::new(target).style(Style::default().fg(LIVE_COLOR)),
+                node,
+            );
+            rest
+        } else {
+            area
+        };
         if self.error.is_some() && (narrow || area.height < 8) {
             let [body, footer] =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
@@ -589,7 +609,7 @@ impl App {
                 body,
             );
             frame.render_widget(
-                Paragraph::new("r: refresh | q: quit | e: edit | ?: help"),
+                Paragraph::new("r: refresh | q: quit | Tab: node | e: edit | ?: help"),
                 footer,
             );
             return;
@@ -699,7 +719,7 @@ impl App {
             let selected = self.selection.selected().map_or(0, |index| index + 1);
             let block = Block::bordered()
                 .title_top(padded_title(Line::from(Span::styled(
-                    format!("{filter} ({}) | {path:?} <-> {target}", entries.len()),
+                    format!("{filter} ({}) | {target} <-> {path:?}", entries.len()),
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),
@@ -737,7 +757,7 @@ impl App {
                 Span::raw(" | q: quit"),
             ])
         } else if self.must_refresh || !self.has_snapshot {
-            Line::raw("r: refresh | q: quit | e: edit | ?: help")
+            Line::raw("r: refresh | q: quit | Tab: node | e: edit | ?: help")
         } else {
             shortcut_line(area.width, self.differences_only)
         };
@@ -822,6 +842,7 @@ d        Toggle differences\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 Enter    Parameter details\n\
+Tab      Select node in YAML\n\
 e        Edit YAML in external editor\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
@@ -1118,6 +1139,7 @@ fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
 enum SessionExit {
     Quit,
     Edit,
+    SelectNode,
 }
 
 fn open_editor(file: &Path) -> String {
@@ -1144,21 +1166,113 @@ fn open_editor(file: &Path) -> String {
     }
 }
 
-pub(super) fn run(path: &Path, target: &str) -> Result<()> {
+enum NodeSelection {
+    Chosen(String),
+    Back,
+    Quit,
+}
+
+fn choose_node(path: &Path, current: Option<&str>) -> Result<NodeSelection> {
+    let names = preview::node_names(path)?;
+    let mut selected = ListState::default();
+    selected.select(Some(
+        current
+            .and_then(|name| names.iter().position(|candidate| candidate == name))
+            .unwrap_or(0),
+    ));
+    let result: io::Result<NodeSelection> = ratatui::run(|terminal| {
+        loop {
+            terminal.draw(|frame| {
+                let area = frame.area();
+                if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+                    frame.render_widget(
+                        Paragraph::new("terminal too small\nEsc: back | q: quit"),
+                        area,
+                    );
+                    return;
+                }
+                let [heading, rows, footer] = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Min(2),
+                    Constraint::Length(1),
+                ])
+                .areas(area);
+                frame.render_widget(
+                    Paragraph::new("Select node (YAML)").style(
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    heading,
+                );
+                let list = List::new(names.iter().map(String::as_str))
+                    .highlight_style(Style::default().bg(Color::DarkGray))
+                    .highlight_symbol("> ");
+                frame.render_stateful_widget(list, rows, &mut selected);
+                frame.render_widget(Paragraph::new("Enter:select Esc:back q:quit"), footer);
+            })?;
+            if let Event::Key(key) = event::read()? {
+                if quit_key(key) {
+                    return Ok(NodeSelection::Quit);
+                }
+                if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+                    continue;
+                }
+                if key.code == KeyCode::Esc {
+                    return Ok(NodeSelection::Back);
+                }
+                let size = terminal.size()?;
+                if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
+                    continue;
+                }
+                let index = selected.selected().unwrap_or(0);
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        selected.select(Some((index + 1).min(names.len() - 1)));
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected.select(Some(index.saturating_sub(1)));
+                    }
+                    KeyCode::Enter
+                        if key.kind == KeyEventKind::Press
+                            && key.modifiers == KeyModifiers::NONE =>
+                    {
+                        return Ok(NodeSelection::Chosen(names[index].clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    Ok(result?)
+}
+
+pub(super) fn run(path: &Path, target: Option<&str>) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI requires a terminal".into());
     }
+    let mut from_picker = target.is_none();
+    let mut target = match target {
+        Some(name) => name.to_owned(),
+        None => match choose_node(path, None)? {
+            NodeSelection::Chosen(name) => name,
+            NodeSelection::Back | NodeSelection::Quit => return Ok(()),
+        },
+    };
     let mut app = App::new();
+    app.show_target = from_picker;
     let mut pending = None;
     let mut editor_notice = None;
     let result: io::Result<()> = loop {
         let session: io::Result<SessionExit> = ratatui::run(|terminal| {
             // Do not reuse editor keystrokes as TUI shortcuts.
-            if editor_notice.is_some() {
+            if editor_notice.is_some() || from_picker {
                 while event::poll(Duration::ZERO)? {
                     event::read()?;
                 }
             }
+            from_picker = false;
+            let target = target.as_str();
             start_work(&mut app, &mut pending, Job::Refresh, path, target, None);
             app.notice = editor_notice.take();
             loop {
@@ -1195,6 +1309,7 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
                         match app.handle(key) {
                             Action::Quit => return Ok(SessionExit::Quit),
                             Action::Edit => return Ok(SessionExit::Edit),
+                            Action::SelectNode => return Ok(SessionExit::SelectNode),
                             Action::Refresh => {
                                 start_work(&mut app, &mut pending, Job::Refresh, path, target, None)
                             }
@@ -1230,6 +1345,22 @@ pub(super) fn run(path: &Path, target: &str) -> Result<()> {
             Ok(SessionExit::Edit) => {
                 // The session restored the terminal; no worker or write is active.
                 editor_notice = Some(open_editor(path));
+            }
+            Ok(SessionExit::SelectNode) => {
+                // Never carry a snapshot or prepared plan across different nodes.
+                match choose_node(path, Some(&target)) {
+                    Ok(NodeSelection::Chosen(name)) => {
+                        if target != name {
+                            target = name;
+                            app = App::new();
+                        }
+                        app.show_target = true;
+                    }
+                    Ok(NodeSelection::Back) => {}
+                    Ok(NodeSelection::Quit) => break Ok(()),
+                    Err(error) => editor_notice = Some(format!("Node selection failed: {error}")),
+                }
+                from_picker = true;
             }
             Err(error) => break Err(error),
         }

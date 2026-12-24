@@ -191,11 +191,18 @@ multi-file or nonlocal filesystem guarantee is provided.
 
 ```sh
 ./target/debug/anbai tui robot.yaml /robot/controller
+# Or choose a node from the file inside the TUI:
+./target/debug/anbai tui robot.yaml
 ```
 
 The TUI uses the same exact-selector, typed snapshots and comparison semantics
 as `compare`. It requires an interactive terminal. The first read starts
-automatically; press `r` to read a fresh snapshot, `d` to show only differences,
+automatically; press `Tab` when idle to choose another exact node declared in
+the same YAML file. Selection is based on YAML selectors, not a live graph
+inventory. Each comparison and apply/save still targets exactly one node.
+Switching nodes discards the previous snapshot and reads the new target;
+it does not write to ROS or YAML. Press `r` to read a fresh snapshot,
+`d` to show only differences,
 arrow keys or `j`/`k` to select, `Enter` to inspect the selected parameter,
 and `q` or Ctrl-C to quit. Parameter details show the name, status, both types
 and values, including absent and not-set values separately. Scroll with `j`/`k`

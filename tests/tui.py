@@ -21,7 +21,7 @@ def fetch():
     return subprocess.check_output(["/anbai", "fetch", TARGET], text=True, timeout=15)
 
 
-def tui(path, quit_key, refresh=False, editor=None):
+def tui(path, quit_key, refresh=False, editor=None, choose=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
     initial = termios.tcgetattr(slave)
@@ -29,8 +29,11 @@ def tui(path, quit_key, refresh=False, editor=None):
     if editor is not None:
         env["VISUAL"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(editor))} --check"
         env["EDITOR"] = "false"
+    args = ["/anbai", "tui", str(path)]
+    if not choose:
+        args.append(TARGET)
     process = subprocess.Popen(
-        ["/anbai", "tui", str(path), TARGET], stdin=slave, stdout=slave, stderr=slave,
+        args, stdin=slave, stdout=slave, stderr=slave,
         env=env,
     )
     transcript = bytearray()
@@ -76,18 +79,21 @@ def tui(path, quit_key, refresh=False, editor=None):
 
     try:
         fetch_before = fetch() if editor is not None else None
+        if choose:
+            wait_for(b"Select node (YAML)", b"/other/controller", b"/test/controller")
+            press(b"j\r")
         wait_for(b"All parameters", b"a: apply", b"s: save", b"File", b"YAML", b"Live", b"ROS",
                  b"1.0", b"1.25", b"! count", "↑ file_extra".encode(), "↓ label".encode(), b"* gain")
         press(b"\r")
         wait_for(b"Parameter details", b"bits", b"File YAML (absent)",
                  b"Live ROS (bool_array)", b"[true, false]")
-        press(b"asrynde")
+        press(b"asrynde\t")
         wait_for(b"Parameter details", b"Live ROS (bool_array)")
         press(b"\r")
         wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
         wait_for(b"Keyboard help", b"Apply: File -> Live", b"Parameter details", b"Live only")
-        press(b"asre\r")
+        press(b"asre\t\r")
         wait_for(b"Keyboard help", b"Live only")
         press(b"?")
         wait_for(b"All parameters", b"a: apply", b"s: save")
@@ -139,6 +145,7 @@ def test():
         source = (
             b"/test/controller:\n  ros__parameters:\n"
             b"    gain: 1.0\n    count: \"-3\"\n    enabled: true\n    file_extra: 5\n"
+            b"/other/controller:\n  ros__parameters:\n    gain: 100.0\n"
         )
         path.write_bytes(source)
         before = fetch()
@@ -160,7 +167,7 @@ def test():
             "    sys.exit(7)\n"
         )
         tui(path, b"q", refresh=True, editor=editor)
-        tui(path, b"\x03")
+        tui(path, b"\x03", choose=True)
         assert fetch() == before
         assert path.read_bytes() == source
         result = subprocess.run(["/anbai", "tui", str(path), TARGET], stdin=subprocess.DEVNULL,
