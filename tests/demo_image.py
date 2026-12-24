@@ -84,7 +84,7 @@ def demo(direction):
             wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
             os.write(master, b"j\r")
             wait(b"All parameters", b"wheel_radius", b"0.08", b"0.09", b"a: apply")
-            assert "gain" not in screen.text()
+            assert "gain" not in screen.text(), screen.text()
             # Cancel a node picker after moving its cursor; stay on drive.
             os.write(master, b"\t")
             wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
@@ -100,7 +100,7 @@ def demo(direction):
             wait(b"Select node (YAML)", b"/anbai_demo/controller", b"/anbai_demo/drive")
             os.write(master, b"k\r")
             wait(b"All parameters", b"gain", b"1.25", b"a: apply")
-            assert "wheel_radius" not in screen.text()
+            assert "wheel_radius" not in screen.text(), screen.text()
         os.write(master, b"a" if direction == "apply" else b"s")
         wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
              b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")

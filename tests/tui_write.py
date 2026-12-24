@@ -32,12 +32,15 @@ class Screen:
     def __init__(self, cols, rows):
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pending = ""
+        self.primary = None
         self.resize(cols, rows)
 
     def resize(self, cols, rows):
         self.cols, self.rows = cols, rows
         self.cells = [[" "] * cols for _ in range(rows)]
         self.x = self.y = 0
+        if self.primary is not None:
+            self.primary = ([[" "] * cols for _ in range(rows)], 0, 0)
 
     def feed(self, data):
         self.pending += self.decoder.decode(data)
@@ -73,7 +76,19 @@ class Screen:
                             self.x = min(self.cols - 1, self.x + count)
                         else:
                             self.x = max(0, self.x - count)
-                    # Ignore SGR, alternate screen/cursor modes, and DSR.
+                    elif params == "?1049" and command == "h":
+                        # xterm alternate-screen entry saves the primary screen
+                        # and starts with a cleared alternate buffer. Each new
+                        # Ratatui session must not inherit the previous table.
+                        if self.primary is None:
+                            self.primary = (self.cells, self.x, self.y)
+                        self.cells = [[" "] * self.cols for _ in range(self.rows)]
+                        self.x = self.y = 0
+                    elif params == "?1049" and command == "l":
+                        if self.primary is not None:
+                            self.cells, self.x, self.y = self.primary
+                            self.primary = None
+                    # Ignore SGR, other cursor modes, and DSR.
                     i = match.end()
                     continue
                 i += 2
