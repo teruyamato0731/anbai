@@ -8,6 +8,9 @@ on:
       - '.github/ci/Dockerfile'
       - '.github/ci/release_inventory.py'
       - '.github/ci/test_release_inventory.py'
+      - '.github/ci/release_package.py'
+      - '.github/ci/test_release_package.py'
+      - '.github/ci/third-party/**'
 permissions:
   contents: read
 
@@ -28,26 +31,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build optimized binary and inventory source dependencies
+      - name: Build and package candidate with source dependency notices
         env:
           ROS_IMAGE: ${{ matrix.image }}
+          DISTRO: ${{ matrix.distro }}
         run: |
           python3 .github/ci/test_release_inventory.py
+          python3 .github/ci/test_release_package.py
           docker pull "$ROS_IMAGE"
           docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE" > "$RUNNER_TEMP/ros-image"
           docker build --build-arg ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")" -f .github/ci/Dockerfile -t anbai-release-builder .
-          docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-release-builder bash -ec '
+          docker run --rm -e "TARGET_ROS=${DISTRO,,}" -e "SOURCE_COMMIT=$(git rev-parse HEAD)" \
+            -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-release-builder bash -ec '
             cp -r /checkout/. /tmp/anbai
             cd /tmp/anbai
             cargo build --locked --release
             cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /tmp/cargo-metadata.json
-            python3 .github/ci/release_inventory.py /tmp/cargo-metadata.json target/release/build > /out/license-inventory.json
-            cp target/release/anbai /out/anbai
-            cd /out
-            sha256sum anbai > binary.sha256
+            python3 .github/ci/release_package.py /tmp/cargo-metadata.json target/release/build \
+              target/release/anbai "$PWD" /out "$TARGET_ROS" "$(cat /out/ros-image)" "$SOURCE_COMMIT"
           '
-          cat "$RUNNER_TEMP/ros-image" "$RUNNER_TEMP/binary.sha256"
-          cat "$RUNNER_TEMP/license-inventory.json"
+          cd "$RUNNER_TEMP"
+          sha256sum -c archive.sha256
+          archive="$(awk '{print $2}' archive.sha256)"
+          tar -xzf "$archive"
+          root="${archive%.tar.gz}"
+          cp "$root/anbai" anbai
+          python3 -c 'import hashlib,json; assert hashlib.sha256(open("anbai","rb").read()).hexdigest() == json.load(open("build-info.json"))["executable_sha256"]'
+          sha256sum anbai > binary.sha256
+          cat ros-image binary.sha256 archive.sha256 build-info.json
+          cat license-inventory.json
+          find "$root/THIRD_PARTY/ros" -name copyright -type f -print -exec cat {} \;
       - name: Verify release executable in stock ROS image
         run: |
           ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")"
@@ -88,5 +101,7 @@ jobs:
             ${{ runner.temp }}/license-inventory.json
             ${{ runner.temp }}/ros-image
             ${{ runner.temp }}/binary.sha256
+            ${{ runner.temp }}/archive.sha256
+            ${{ runner.temp }}/build-info.json
           if-no-files-found: error
           retention-days: 14
