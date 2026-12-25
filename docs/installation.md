@@ -12,6 +12,35 @@ both distributions. Build against the ROS distribution in which the binary
 will run. ARM64, other ROS 2 distributions and additional middleware
 configurations have not been validated.
 
+## Install a release binary
+
+Download the archive for your installed ROS 2 distribution from
+[GitHub Releases](https://github.com/teruyamato0731/anbai/releases).
+The binary uses the shared libraries of that ROS distribution; install and
+source the matching ROS environment first. Rust is not required.
+
+For v0.1.0 on Jazzy (change `distro` to `lyrical` for Lyrical), use a fresh
+download directory and verify the archive before extracting:
+
+```sh
+version=0.1.0
+distro=jazzy
+archive="anbai-$version-ros-$distro-linux-amd64.tar.gz"
+base="https://github.com/teruyamato0731/anbai/releases/download/v$version"
+cd "$(mktemp -d)"
+curl -fLO "$base/$archive"
+curl -fLO "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS && tar -xzf "$archive"
+cd "${archive%.tar.gz}"
+source "/opt/ros/$distro/setup.bash"
+./anbai --help
+install -Dm755 anbai "$HOME/.local/bin/anbai"
+```
+
+Make sure `$HOME/.local/bin` is on your PATH. Source the matching ROS
+environment before running anbai. Keep the downloaded archive or its
+extracted `LICENSE` and `THIRD_PARTY/` materials for reference.
+
 ## Build from source
 
 Use a sourced ROS 2 environment that provides the generated Rust interfaces,
