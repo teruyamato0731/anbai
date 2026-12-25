@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/teruyamato0731/anbai/actions/workflows/ci.yml"><img src="https://github.com/teruyamato0731/anbai/actions/workflows/ci.yml/badge.svg" alt="ROS 2 CI"></a>
+  <a href="https://github.com/teruyamato0731/anbai/releases/latest"><img src="https://img.shields.io/github/v/release/teruyamato0731/anbai" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-67ac09.svg" alt="MIT"></a>
 </p>
 
@@ -32,7 +33,7 @@ The demo uses a disposable parameter node and temporary YAML. See the
 
 ## Usage
 
-Build for ROS 2 Jazzy or Lyrical on Linux AMD64 using the
+Install anbai for ROS 2 Jazzy or Lyrical on Linux AMD64 using the
 [installation guide](docs/installation.md).
 
 ```sh
