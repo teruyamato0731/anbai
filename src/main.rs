@@ -428,16 +428,13 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 }
             }
 
-            let source = apply_source.as_ref().ok_or("missing apply source snapshot")?;
-            let message = write::execute_apply(
-                &mut executor,
-                &node,
-                target,
-                &file,
-                &live,
-                plan,
-                || source.recheck(),
-            )?;
+            let source = apply_source
+                .as_ref()
+                .ok_or("missing apply source snapshot")?;
+            let message =
+                write::execute_apply(&mut executor, &node, target, &file, &live, plan, || {
+                    source.recheck()
+                })?;
             writeln!(out, "{message}")?;
             return Ok(());
         }
