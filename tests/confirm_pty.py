@@ -2,12 +2,14 @@
 import errno
 import os
 import pty
+from pathlib import Path
 import select
 import subprocess
 import sys
 import time
 
-path, answer, expected = sys.argv[1:]
+path, answer, expected, *options = sys.argv[1:]
+assert options in ([], ["change-source"])
 master, slave = pty.openpty()
 process = subprocess.Popen(
     ["/anbai", "apply", path, "/apply_test/target"],
@@ -33,6 +35,9 @@ try:
         if not answered and b"Apply these changes? [y/N] " in transcript:
             assert b'Proposed changes to /apply_test/target:' in transcript
             assert b'"gain"\tdouble\t' in transcript
+            if options:
+                source = Path(path)
+                source.write_text(source.read_text().replace("gain: 2.5", "gain: 4.5"))
             os.write(master, answer.encode() + b"\n")
             answered = True
     status = process.wait(timeout=2)
@@ -48,5 +53,7 @@ assert answered, output
 assert status == int(expected), (status, output)
 if status == 0:
     assert "applied 1 parameter(s); verified 3 file parameter(s)" in output, output
+elif options:
+    assert "YAML source changed since preview; no update sent" in output, output
 else:
     assert "apply cancelled; no update sent" in output, output
