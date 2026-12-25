@@ -21,13 +21,16 @@ def fetch():
     return subprocess.check_output(["/anbai", "fetch", TARGET], text=True, timeout=15)
 
 
-def tui(path, quit_key, refresh=False, editor=None, choose=False):
+def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
     initial = termios.tcgetattr(slave)
     env = {**os.environ, "TERM": "xterm-256color"}
     if editor is not None:
         env["VISUAL"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(editor))} --check"
+        env["EDITOR"] = "false"
+    if target_editor is not None:
+        env["VISUAL"] = str(target_editor)
         env["EDITOR"] = "false"
     args = ["/anbai", "tui", str(path)]
     if not choose:
@@ -78,7 +81,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False):
         os.write(master, key)
 
     try:
-        fetch_before = fetch() if editor is not None else None
+        fetch_before = fetch() if editor is not None or target_editor is not None else None
         if choose:
             wait_for("[2]─Nodes".encode(), b"/other/controller", b"/test/controller", b"Space: select")
             press(b"j ")
@@ -87,10 +90,30 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False):
         press(b"\r")
         wait_for(b"Parameter details", b"bits", b"File YAML (absent)",
                  b"Live ROS (bool_array)", b"[true, false]")
-        press(b"asrynde\t")
+        press(b"asrynd\t")
         wait_for(b"Parameter details", b"Live ROS (bool_array)")
-        press(b"\r")
-        wait_for(b"All parameters", b"a: apply", b"s: save")
+        if target_editor is not None:
+            original = path.read_bytes()
+            press(b"e")
+            wait_for(b"Editor closed", b"parameter location unavailable", b"a: apply")
+            assert path.read_bytes() == original
+            assert fetch_before == fetch()
+            press(b"jjjjjjj\r")
+            wait_for(b"Parameter details", b"gain", b"File YAML (double)", b"1.0")
+            press(b"e")
+            wait_for(b"Editor closed", b"3.5", b"1.25", b"a: apply")
+            assert path.read_bytes() == original.replace(b"gain: 1.0", b"gain: 3.5")
+            assert fetch_before == fetch()
+            press(b"\r")
+            wait_for(b"Parameter details", b"gain", b"3.5")
+            press(b"\r")
+            wait_for(b"All parameters", b"3.5", b"1.25")
+            path.write_bytes(original)
+            press(b"r")
+            wait_for(b"All parameters", b"1.0", b"1.25")
+        else:
+            press(b"\r")
+            wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
         wait_for(b"Keyboard help", b"Apply: File -> Live", b"Parameter details", b"Live only")
         press(b"asre\t\r")
@@ -167,6 +190,22 @@ def test():
             "    sys.exit(7)\n"
         )
         tui(path, b"q", refresh=True, editor=editor)
+        nano = Path(directory) / "nano"
+        nano.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys, termios\n"
+            "from pathlib import Path\n"
+            "assert termios.tcgetattr(0)[3] & termios.ICANON\n"
+            "assert termios.tcgetattr(0)[3] & termios.ECHO\n"
+            f"assert sys.argv[-1] == {str(path)!r}\n"
+            "if len(sys.argv) == 2:\n"
+            "    sys.exit(0)\n"
+            "assert sys.argv[1] == '+3' and len(sys.argv) == 3\n"
+            "path = Path(sys.argv[-1])\n"
+            "path.write_text(path.read_text().replace('gain: 1.0', 'gain: 3.5'))\n"
+        )
+        nano.chmod(0o700)
+        tui(path, b"q", target_editor=nano)
         tui(path, b"\x03", choose=True)
         assert fetch() == before
         assert path.read_bytes() == source
