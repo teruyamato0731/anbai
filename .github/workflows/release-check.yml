@@ -1,0 +1,92 @@
+name: Release candidate validation
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-check.yml'
+      - '.github/ci/Dockerfile'
+      - '.github/ci/release_inventory.py'
+      - '.github/ci/test_release_inventory.py'
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Release build ROS 2 ${{ matrix.distro }} / AMD64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Jazzy
+            image: ros:jazzy-ros-base-noble
+          - distro: Lyrical
+            image: ros:lyrical-ros-base-resolute
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build optimized binary and inventory source dependencies
+        env:
+          ROS_IMAGE: ${{ matrix.image }}
+        run: |
+          python3 .github/ci/test_release_inventory.py
+          docker pull "$ROS_IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE" > "$RUNNER_TEMP/ros-image"
+          docker build --build-arg ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")" -f .github/ci/Dockerfile -t anbai-release-builder .
+          docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-release-builder bash -ec '
+            cp -r /checkout/. /tmp/anbai
+            cd /tmp/anbai
+            cargo build --locked --release
+            cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /tmp/cargo-metadata.json
+            python3 .github/ci/release_inventory.py /tmp/cargo-metadata.json target/release/build > /out/license-inventory.json
+            cp target/release/anbai /out/anbai
+            cd /out
+            sha256sum anbai > binary.sha256
+          '
+          cat "$RUNNER_TEMP/ros-image" "$RUNNER_TEMP/binary.sha256"
+          cat "$RUNNER_TEMP/license-inventory.json"
+      - name: Verify release executable in stock ROS image
+        run: |
+          ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")"
+          docker run --rm --network none \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" \
+            "$ROS_IMAGE" bash -ec '
+              set -o pipefail
+              ldd /anbai | tee /tmp/anbai-ldd
+              if grep -F "not found" /tmp/anbai-ldd; then exit 1; fi
+              ROS_DOMAIN_ID=invalid /anbai --version
+              /anbai --help
+            '
+      - name: Exercise release binary against isolated ROS fixtures
+        run: |
+          ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")"
+          run_fixture() {
+            local domain="$1"
+            shift
+            docker run --rm --network none -e ROS_DOMAIN_ID="$domain" \
+              -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+              -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+              -v "$PWD/examples:/examples:ro" \
+              "$ROS_IMAGE" timeout --kill-after=5 200 "$@"
+          }
+          run_fixture 81 bash /tests/smoke.sh
+          run_fixture 82 bash /tests/compare.sh
+          run_fixture 83 bash /tests/apply.sh
+          run_fixture 84 python3 /tests/save.py
+          run_fixture 85 python3 /tests/tui.py
+          run_fixture 86 python3 /tests/tui_write.py
+          run_fixture 87 python3 /tests/demo.py
+          run_fixture 88 bash /tests/preview.sh
+      - name: Preserve audit information (not a distributable binary)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anbai-release-inventory-${{ matrix.distro }}
+          path: |
+            ${{ runner.temp }}/license-inventory.json
+            ${{ runner.temp }}/ros-image
+            ${{ runner.temp }}/binary.sha256
+          if-no-files-found: error
+          retention-days: 14
