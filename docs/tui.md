@@ -1,0 +1,112 @@
+# Interactive comparison and explicit sync
+
+```sh
+anbai tui robot.yaml /robot/controller
+# Or choose a node from the file inside the TUI:
+anbai tui robot.yaml
+# Or select an explicit set of files:
+anbai tui --file robot.yaml --file sensors.yaml
+```
+
+The TUI uses the same exact-selector, typed snapshots and
+[comparison semantics](cli.md#compare-yaml-with-a-live-node) as `compare`.
+It requires an interactive terminal. The first read starts automatically.
+
+## Navigation
+
+| Key | Action |
+| --- | --- |
+| `1` / `2` / `3` | Focus Files / Nodes / Parameters |
+| Tab / Shift-Tab | Cycle available panels |
+| Up / Down or `k` / `j` | Move the cursor or scroll |
+| Space / Enter | Select the highlighted file or node |
+| Enter (parameters) | Inspect the highlighted parameter |
+| `d` | Toggle differences only |
+| `r` | Refresh the current target |
+| `e` | Open the external editor |
+| `a` / `s` | Prepare Apply / Save (parameters panel) |
+| `?` | Keyboard help and status symbols |
+| `q` / Ctrl-C | Quit when no confirmed write is in flight |
+
+With a small viewport, only the focused panel is shown; a single file with a
+single node keeps the parameter-only layout. Mouse clicks focus and highlight
+a row; the wheel moves the cursor or scrolls a read-only panel. Clicks do not
+change the active file/node or confirm a write.
+
+With multiple files, the active file and exact YAML node form one target.
+Files are not merged and a repeated node name in different files remains a
+separate target. Optional `--node` selects the initial node in the first file.
+Selecting a file reads its YAML nodes, not the live graph. Changing the pair
+discards the previous snapshot and reads the new target without writing.
+
+## Parameter comparison
+
+| Marker | Status |
+| --- | --- |
+| `=` | Same |
+| `*` | Different |
+| `!` | Type mismatch |
+| `↑` | File only |
+| `↓` | Live only |
+
+Parameter details show the name, status, both types and values, distinguishing
+absent and not-set values. Open with Enter, scroll with arrows or j/k, and
+close with Enter or Esc. Very large names or values are marked as truncated
+beyond 32 KiB per item. The detail view cannot initiate writes or refresh, but
+can open the external editor. Press `?` for the read-only keyboard guide;
+scroll with arrows or j/k and close with `?` or Esc.
+
+A refresh runs off the terminal thread and retains the previous snapshot
+while reading or on failure, explicitly marked stale. Preparing a sync keeps
+the comparison visible and replaces the shortcuts with a loading indicator.
+A read is not an atomic snapshot. There is no periodic refresh or automatic
+synchronization.
+
+## Apply and Save
+
+- In the parameters panel, press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
+  (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
+  parameters, not just filtered or selected rows, and displays the direction,
+  exact target and before/after values; scroll with j/k or arrows.
+- Only a deliberate `Enter` or `y` key on the rendered confirmation screen
+  confirms; `n` or Escape cancels. Keys queued during preparation and repeat
+  events do not confirm. An invalid or empty plan cannot write.
+  After confirmation the same CLI execution paths and constraints for
+  [Apply](cli.md#apply-file-values-to-one-live-node) and [Save](cli.md#save-live-values-to-an-existing-yaml-file) apply. Apply additionally refuses if file bytes or identity changed since
+  the TUI preview; Save uses its existing strict source checks and atomic
+  same-directory replacement. A changed live value refuses either direction.
+- One worker runs at a time. A confirmed write cannot be cancelled by quitting;
+  wait for its reported result. After a successful write, the comparison is refreshed once automatically.
+  After an error or an unknown outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
+  no automatic retry or rollback is attempted. Race windows and the lack of
+  compare-and-set still apply. Use disposable fixtures first.
+
+## External editor
+
+Press `e` from the idle comparison to open the YAML file in an external editor.
+The first nonempty `VISUAL` or `EDITOR` command is used (default: `vi`).
+For a graphical editor, configure it to wait until the file is closed, for
+example `EDITOR='code --wait'`. The TUI restores the terminal while the editor
+runs and reads a fresh snapshot when it exits, including on nonzero exit.
+Editing does not apply any values to ROS; use an explicit Apply afterward.
+From the parameter detail panel (Enter), press `e` to open the YAML at the
+selected parameter's value (the first item for arrays). Simple nano, vim/nvim,
+emacs/emacsclient and VS Code/VSCodium commands (including flags such as
+`EDITOR='code --wait'`) receive a line and column. Generic vi, or a nano/Emacs
+line prefix containing tabs or non-ASCII characters, uses line-only navigation
+rather than guessing the editor's display column. The current YAML source is read
+at launch, including exact node and nested parameter keys. If the source location
+is absent or the configured editor does not support this jump, the whole file
+is opened instead. After the editor closes, the comparison is refreshed and
+the selected parameter is retained if it still exists. The shortcut is
+unavailable in confirmation/help panels or during an in-flight operation.
+
+## Terminal and platform
+
+If quitting during a read, terminal restoration precedes waiting for the
+bounded current read to finish. The supported ROS distributions/platform remain
+Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
+input.
+
+To try both directions without hardware, see the [disposable Docker demo](../examples/docker/README.md)
+(no host ROS 2 or Rust required) or the [native demo](../examples/README.md).
