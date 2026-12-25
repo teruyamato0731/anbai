@@ -1231,11 +1231,16 @@ enum SessionExit {
     Edit(Option<String>),
 }
 
-fn editor_arguments(command: &OsStr, file: &Path, line: Option<usize>) -> (Vec<OsString>, bool) {
+fn editor_arguments(
+    command: &OsStr,
+    file: &Path,
+    position: Option<preview::SourcePosition>,
+) -> (Vec<OsString>, bool) {
     let fallback = || (vec![file.as_os_str().to_owned()], false);
-    let Some(line) = line else {
+    let Some(position) = position else {
         return fallback();
     };
+    let line = position.line;
     let Some(command) = command.to_str() else {
         return fallback();
     };
@@ -1252,14 +1257,23 @@ fn editor_arguments(command: &OsStr, file: &Path, line: Option<usize>) -> (Vec<O
     if !simple(program) || !words.all(simple) {
         return fallback();
     }
+    let argument = |arg: String| (vec![arg.into(), file.as_os_str().to_owned()], true);
     match Path::new(program).file_name().and_then(OsStr::to_str) {
-        Some("vi" | "vim" | "nvim" | "nano" | "emacs" | "emacsclient") => (
-            vec![format!("+{line}").into(), file.as_os_str().to_owned()],
-            true,
+        Some("vim" | "nvim") => argument(format!("+call cursor({line},{})", position.byte_column)),
+        Some("nano") => argument(
+            position
+                .plain_column
+                .map_or_else(|| format!("+{line}"), |column| format!("+{line},{column}")),
         ),
+        Some("emacs" | "emacsclient") => argument(position.plain_column.map_or_else(
+            || format!("+{line}"),
+            |column| format!("+{line}:{}", column - 1),
+        )),
+        // Generic vi has no portable column startup argument.
+        Some("vi") => argument(format!("+{line}")),
         Some("code" | "code-insiders" | "codium") => {
             let mut location = file.as_os_str().to_owned();
-            location.push(format!(":{line}"));
+            location.push(format!(":{line}:{}", position.utf16_column));
             (vec!["--goto".into(), location], true)
         }
         _ => fallback(),
@@ -1269,15 +1283,16 @@ fn editor_arguments(command: &OsStr, file: &Path, line: Option<usize>) -> (Vec<O
 fn open_editor(file: &Path, parameter: Option<(&str, &str)>) -> String {
     let result = (|| -> io::Result<_> {
         let file = path::absolute(file)?;
-        let line = parameter.and_then(|(node, name)| preview::source_line(&file, node, name).ok());
+        let position =
+            parameter.and_then(|(node, name)| preview::source_position(&file, node, name).ok());
         let mut command = env::var_os("VISUAL")
             .filter(|value| !value.is_empty())
             .or_else(|| env::var_os("EDITOR").filter(|value| !value.is_empty()))
             .unwrap_or_else(|| "vi".into());
-        let (args, positioned) = editor_arguments(&command, &file, line);
+        let (args, positioned) = editor_arguments(&command, &file, position);
         let notice = if parameter.is_none() || positioned {
             None
-        } else if line.is_none() {
+        } else if position.is_none() {
             Some("parameter location unavailable; opened file")
         } else {
             Some("editor line jump unsupported; opened file")
@@ -2204,29 +2219,61 @@ mod tests {
     #[test]
     fn editor_arguments_keep_file_and_location_separate() {
         let file = Path::new("/tmp/robot 'test;$.yaml");
-        for editor in ["vim", "nvim --clean", "/usr/bin/nano -l", "vi"] {
-            let (args, positioned) = editor_arguments(OsStr::new(editor), file, Some(42));
+        let position = preview::SourcePosition {
+            line: 42,
+            byte_column: 11,
+            utf16_column: 11,
+            plain_column: Some(11),
+        };
+        for (editor, expected) in [
+            ("vim", "+call cursor(42,11)"),
+            ("nvim --clean", "+call cursor(42,11)"),
+            ("/usr/bin/nano -l", "+42,11"),
+            ("emacsclient", "+42:10"),
+            ("vi", "+42"),
+        ] {
+            let (args, positioned) = editor_arguments(OsStr::new(editor), file, Some(position));
             assert!(positioned);
             assert_eq!(
                 args,
-                vec![OsString::from("+42"), file.as_os_str().to_owned()]
+                vec![OsString::from(expected), file.as_os_str().to_owned()]
             );
         }
-        let (args, positioned) = editor_arguments(OsStr::new("code --wait"), file, Some(42));
+        let (args, positioned) = editor_arguments(OsStr::new("code --wait"), file, Some(position));
         assert!(positioned);
         assert_eq!(
             args,
             vec![
                 OsString::from("--goto"),
-                OsString::from("/tmp/robot 'test;$.yaml:42")
+                OsString::from("/tmp/robot 'test;$.yaml:42:11")
             ]
         );
-        for (editor, line) in [
-            ("unknown-editor", Some(42)),
-            ("vim && echo hi", Some(42)),
+        let wide = preview::SourcePosition {
+            byte_column: 17,
+            utf16_column: 12,
+            plain_column: None,
+            ..position
+        };
+        for (editor, expected) in [
+            ("vim", "+call cursor(42,17)"),
+            ("nano", "+42"),
+            ("emacs", "+42"),
+        ] {
+            assert_eq!(
+                editor_arguments(OsStr::new(editor), file, Some(wide)).0[0],
+                OsString::from(expected),
+            );
+        }
+        assert_eq!(
+            editor_arguments(OsStr::new("code --wait"), file, Some(wide)).0[1],
+            OsString::from("/tmp/robot 'test;$.yaml:42:12"),
+        );
+        for (editor, pos) in [
+            ("unknown-editor", Some(position)),
+            ("vim && echo hi", Some(position)),
             ("nano", None),
         ] {
-            let (args, positioned) = editor_arguments(OsStr::new(editor), file, line);
+            let (args, positioned) = editor_arguments(OsStr::new(editor), file, pos);
             assert!(!positioned);
             assert_eq!(args, vec![file.as_os_str().to_owned()]);
         }

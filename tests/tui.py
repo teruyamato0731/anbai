@@ -201,7 +201,7 @@ def test():
             f"assert sys.argv[-1] == {str(path)!r}\n"
             "if len(sys.argv) == 2:\n"
             "    sys.exit(0)\n"
-            "assert sys.argv[1] == '+3' and len(sys.argv) == 3\n"
+            "assert sys.argv[1] == '+3,11' and len(sys.argv) == 3\n"
             "path = Path(sys.argv[-1])\n"
             "path.write_text(path.read_text().replace('gain: 1.0', 'gain: 3.5'))\n"
         )

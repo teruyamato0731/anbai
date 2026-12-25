@@ -40,12 +40,7 @@ fn scalar_location(node: NodeRef<'_>) -> Result<ScalarLocation> {
         style: scalar.style(),
     })
 }
-struct Origin {
-    key_start: usize,
-    location: Location,
-}
-
-type Origins = BTreeMap<String, BTreeMap<String, Origin>>;
+type Origins = BTreeMap<String, BTreeMap<String, Location>>;
 type Values = BTreeMap<String, BTreeMap<String, Value>>;
 
 fn guard(node: NodeRef<'_>) -> Result<()> {
@@ -62,7 +57,7 @@ fn guard(node: NodeRef<'_>) -> Result<()> {
     Ok(())
 }
 
-fn mapping(node: NodeRef<'_>) -> Result<Vec<(String, usize, NodeRef<'_>)>> {
+fn mapping(node: NodeRef<'_>) -> Result<Vec<(String, NodeRef<'_>)>> {
     guard(node)?;
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -73,12 +68,11 @@ fn mapping(node: NodeRef<'_>) -> Result<Vec<(String, usize, NodeRef<'_>)>> {
         if scalar.style() != ScalarStyle::Plain {
             return Err("only plain keys are supported".into());
         }
-        let key_start = key.span().start;
         let key = key.as_str().ok_or("expected a string key")?.into_owned();
         if !seen.insert(key.clone()) {
             return Err("duplicate mapping key".into());
         }
-        result.push((key, key_start, value));
+        result.push((key, value));
     }
     Ok(result)
 }
@@ -93,12 +87,12 @@ fn flatten(
     node: NodeRef<'_>,
     prefix: &str,
     depth: usize,
-    out: &mut BTreeMap<String, Origin>,
+    out: &mut BTreeMap<String, Location>,
 ) -> Result<()> {
     if depth > MAX_DEPTH {
         return Err("parameter nesting is too deep".into());
     }
-    for (key, key_start, value) in mapping(node)? {
+    for (key, value) in mapping(node)? {
         if !parameter_key(&key) {
             return Err("unsupported parameter key".into());
         }
@@ -141,16 +135,7 @@ fn flatten(
             }
             _ => return Err("unsupported parameter source".into()),
         };
-        if out
-            .insert(
-                name,
-                Origin {
-                    key_start,
-                    location,
-                },
-            )
-            .is_some()
-        {
+        if out.insert(name, location).is_some() {
             return Err("ambiguous flattened parameter origin".into());
         }
     }
@@ -166,12 +151,12 @@ fn origins(source: &str) -> Result<Origins> {
     }
     let doc = Document::parse(source)?;
     let mut result = BTreeMap::new();
-    for (node, _, value) in mapping(doc.root().ok_or("missing YAML document")?)? {
+    for (node, value) in mapping(doc.root().ok_or("missing YAML document")?)? {
         if !valid_fqn(&node) {
             return Err("only exact fully qualified node selectors are supported".into());
         }
         let fields = mapping(value)?;
-        let [(key, _, params)] = fields.as_slice() else {
+        let [(key, params)] = fields.as_slice() else {
             return Err("expected only ros__parameters for each node".into());
         };
         if key != "ros__parameters" {
@@ -325,19 +310,41 @@ pub(super) fn node_names(path: &Path) -> Result<Vec<String>> {
     Ok(origins(&read_source(path)?)?.into_keys().collect())
 }
 
-fn parameter_line(source: &str, node: &str, parameter: &str) -> Result<usize> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourcePosition {
+    pub(super) line: usize,
+    pub(super) byte_column: usize,
+    pub(super) utf16_column: usize,
+    // Editors using display columns may disagree on tabs or wide characters.
+    // Only specify their column if the prefix is unambiguously single-width.
+    pub(super) plain_column: Option<usize>,
+}
+
+fn parameter_position(source: &str, node: &str, parameter: &str) -> Result<SourcePosition> {
     let origins = origins(source)?;
-    let origin = origins
+    let location = origins
         .get(node)
         .and_then(|names| names.get(parameter))
         .ok_or("target parameter not found in YAML")?;
-    let preceding = source.get(..origin.key_start).ok_or("invalid key origin")?;
-    Ok(preceding.bytes().filter(|&byte| byte == b'\n').count() + 1)
+    let start = match location {
+        Location::Scalar(location) => location.span.start,
+        Location::Array { members, .. } => members.first().ok_or("empty array origin")?.span.start,
+    };
+    let preceding = source.get(..start).ok_or("invalid value origin")?;
+    let prefix = preceding.rsplit('\n').next().unwrap_or("");
+    let byte_column = prefix.len() + 1;
+    let plain = prefix.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    Ok(SourcePosition {
+        line: preceding.bytes().filter(|&b| b == b'\n').count() + 1,
+        byte_column,
+        utf16_column: prefix.encode_utf16().count() + 1,
+        plain_column: plain.then_some(byte_column),
+    })
 }
 
 // Re-read the source at editor launch rather than using a stale comparison.
-pub(super) fn source_line(path: &Path, node: &str, parameter: &str) -> Result<usize> {
-    parameter_line(&read_source(path)?, node, parameter)
+pub(super) fn source_position(path: &Path, node: &str, parameter: &str) -> Result<SourcePosition> {
+    parameter_position(&read_source(path)?, node, parameter)
 }
 
 pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
@@ -639,7 +646,7 @@ fn resize_array(
 
 fn collect_edits(
     source: &str,
-    origin: &Origin,
+    location: &Location,
     old: &Value,
     new: &Value,
     edits: &mut Vec<(Range<usize>, String)>,
@@ -647,7 +654,7 @@ fn collect_edits(
     if old == new {
         return Err("invalid save edit: unchanged value".into());
     }
-    match (&origin.location, old, new) {
+    match (location, old, new) {
         (Location::Scalar(location), old, new)
             if old.scalar_type().is_some() && old.scalar_type() == new.scalar_type() =>
         {
@@ -727,7 +734,7 @@ pub(super) fn run(
         .get(node)
         .and_then(|names| names.get(parameter))
         .ok_or("target parameter not found")?;
-    let Location::Scalar(location) = &location.location else {
+    let Location::Scalar(location) = location else {
         return Err("preview supports existing scalar values only".into());
     };
     let candidate = replace(&source, location, token)?;
@@ -791,7 +798,7 @@ mod tests {
     fn exact_origin_and_byte_local_replacement() {
         let source = "# keep\r\n/n:\r\n  ros__parameters:\r\n    nested:\r\n      kp: 1.0 # comment\r\n    other: 1.0";
         let map = origins(source).unwrap();
-        let Location::Scalar(location) = &map["/n"]["nested.kp"].location else {
+        let Location::Scalar(location) = &map["/n"]["nested.kp"] else {
             panic!("expected scalar origin");
         };
         let candidate = replace(source, location, "2.0").unwrap();
@@ -800,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn parameter_lines_follow_exact_node_and_flattened_key_origins() {
+    fn parameter_positions_point_to_value_or_first_array_item() {
         let source = concat!(
             "# コメント\r\n",
             "/n:\r\n  ros__parameters:\r\n",
@@ -809,14 +816,37 @@ mod tests {
             "    flat.gain: 2.0\r\n",
             "/other:\r\n  ros__parameters:\r\n    array: [3, 4]\r\n",
         );
-        assert_eq!(parameter_line(source, "/n", "nested.gain").unwrap(), 5);
-        assert_eq!(parameter_line(source, "/n", "array").unwrap(), 6);
-        assert_eq!(parameter_line(source, "/n", "flat.gain").unwrap(), 9);
-        assert_eq!(parameter_line(source, "/other", "array").unwrap(), 12);
-        assert!(parameter_line(source, "/n", "absent").is_err());
-        assert!(parameter_line(source, "/missing", "array").is_err());
+        for (node, name, line, col) in [
+            ("/n", "nested.gain", 5, 13),
+            ("/n", "array", 7, 9),
+            ("/n", "flat.gain", 9, 16),
+            ("/other", "array", 12, 13),
+        ] {
+            assert_eq!(
+                parameter_position(source, node, name).unwrap(),
+                SourcePosition {
+                    line,
+                    byte_column: col,
+                    utf16_column: col,
+                    plain_column: Some(col),
+                }
+            );
+        }
+        assert!(parameter_position(source, "/n", "absent").is_err());
+        assert!(parameter_position(source, "/missing", "array").is_err());
         let ambiguous = "/n:\n  ros__parameters:\n    nested.gain: 1\n    nested:\n      gain: 2\n";
-        assert!(parameter_line(ambiguous, "/n", "nested.gain").is_err());
+        assert!(parameter_position(ambiguous, "/n", "nested.gain").is_err());
+        let flow = "/n: {ros__parameters: {label: \"試験😀\", target: 3}}";
+        let before = &flow[..flow.find("3}").unwrap()];
+        assert_eq!(
+            parameter_position(flow, "/n", "target").unwrap(),
+            SourcePosition {
+                line: 1,
+                byte_column: before.len() + 1,
+                utf16_column: before.encode_utf16().count() + 1,
+                plain_column: None,
+            }
+        );
     }
 
     #[test]

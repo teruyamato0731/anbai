@@ -263,10 +263,12 @@ example `EDITOR='code --wait'`. The TUI restores the terminal while the editor
 runs and reads a fresh snapshot when it exits, including on nonzero exit.
 Editing does not apply any values to ROS; use an explicit Apply afterward.
 From the parameter detail panel (Enter), press `e` to open the YAML at the
-selected parameter's declaration. Simple commands for vi/vim/nvim, nano,
-emacs/emacsclient and VS Code/VSCodium (including flags such as
-`EDITOR='code --wait'`) support line jumps. The current YAML source is read at
-launch, including exact node and nested parameter keys. If the source location
+selected parameter's value (the first item for arrays). Simple nano, vim/nvim,
+emacs/emacsclient and VS Code/VSCodium commands (including flags such as
+`EDITOR='code --wait'`) receive a line and column. Generic vi, or a nano/Emacs
+line prefix containing tabs or non-ASCII characters, uses line-only navigation
+rather than guessing the editor's display column. The current YAML source is read
+at launch, including exact node and nested parameter keys. If the source location
 is absent or the configured editor does not support this jump, the whole file
 is opened instead. After the editor closes, the comparison is refreshed and
 the selected parameter is retained if it still exists. The shortcut is
