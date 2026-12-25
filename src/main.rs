@@ -306,6 +306,10 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         Command::Save(path, _, _) => Some(files::Source::open(std::path::Path::new(path))?),
         _ => None,
     };
+    let apply_source = match command {
+        Command::Apply(path, _, _) => Some(files::ReadSource::open(std::path::Path::new(path))?),
+        _ => None,
+    };
     let file: Option<BTreeMap<String, ParameterValue>> = match command {
         Command::Save(_, target, _) => Some(
             preview::read_text(source.as_ref().unwrap().text(), target)?
@@ -313,7 +317,13 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
                 .collect::<Result<_>>()?,
         ),
-        Command::Compare(path, target, _) | Command::Apply(path, target, _) => {
+        Command::Apply(_, target, _) => Some(
+            preview::read_text(apply_source.as_ref().unwrap().text(), target)?
+                .into_iter()
+                .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
+                .collect::<Result<_>>()?,
+        ),
+        Command::Compare(path, target, _) => {
             Some(compare::read_file(std::path::Path::new(path), target)?)
         }
         _ => None,
@@ -418,8 +428,16 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 }
             }
 
-            let message =
-                write::execute_apply(&mut executor, &node, target, &file, &live, plan, || Ok(()))?;
+            let source = apply_source.as_ref().ok_or("missing apply source snapshot")?;
+            let message = write::execute_apply(
+                &mut executor,
+                &node,
+                target,
+                &file,
+                &live,
+                plan,
+                || source.recheck(),
+            )?;
             writeln!(out, "{message}")?;
             return Ok(());
         }

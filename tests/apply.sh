@@ -47,6 +47,10 @@ interactive_apply() {
 }
 interactive_apply "$tmp/good.yaml" n 1
 interactive_apply "$tmp/good.yaml" '' 1
+# A concurrent edit after the preview must refuse even an affirmative answer.
+cp "$tmp/good.yaml" "$tmp/changed.yaml"
+python3 /tests/confirm_pty.py "$tmp/changed.yaml" yes 1 change-source
+grep -Fq "gain: 4.5" "$tmp/changed.yaml"
 ! grep -q TARGET_SET_ENTERED "$tmp/fixture.log"
 /anbai fetch /apply_test/target >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
