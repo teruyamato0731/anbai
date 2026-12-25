@@ -24,7 +24,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai tui --file FILE [--file FILE ...] [--node /fully/qualified/node] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
+const USAGE: &str = "Usage: anbai --help | anbai --version | anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai tui --file FILE [--file FILE ...] [--node /fully/qualified/node] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -39,6 +39,7 @@ enum WriteMode {
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
     Help,
+    Version,
     Nodes,
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
@@ -51,6 +52,7 @@ enum Command<'a> {
 fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str> {
     match args {
         [] | ["--help" | "-h"] => Ok(Command::Help),
+        ["--version" | "-V"] => Ok(Command::Version),
         ["nodes"] => Ok(Command::Nodes),
         ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, WriteMode::Confirm)),
         ["apply", path, fqn, "--dry-run" | "-n"] | ["apply", "--dry-run" | "-n", path, fqn]
@@ -297,6 +299,11 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         return Ok(());
     }
 
+    if command == Command::Version {
+        writeln!(out, "anbai {}", env!("CARGO_PKG_VERSION"))?;
+        return Ok(());
+    }
+
     if let Command::Preview(path, node, parameter, token) = command {
         return preview::run(std::path::Path::new(path), node, parameter, token, out);
     }
@@ -336,7 +343,9 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) | Command::Save(..) => {
             Duration::from_millis(300)
         }
-        Command::Help | Command::Preview(..) | Command::Tui(..) => unreachable!(),
+        Command::Help | Command::Version | Command::Preview(..) | Command::Tui(..) => {
+            unreachable!()
+        }
     };
     let names = discover_names(&mut executor, &node, &local_name, discovery_window)?;
 
@@ -483,6 +492,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_reports_package_version() {
+        for flag in ["--version", "-V"] {
+            let command = parse(&[flag]).unwrap();
+            assert_eq!(command, Command::Version);
+            let mut out = Vec::new();
+            run(command, &mut out, false).unwrap();
+            assert_eq!(
+                out,
+                concat!("anbai ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+            );
+        }
+        assert!(parse(&["--version", "extra"]).is_err());
+    }
 
     #[test]
     fn parses_only_absolute_fetch_targets() {
