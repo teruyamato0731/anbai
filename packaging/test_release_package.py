@@ -14,7 +14,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             repo = root / "repo"
-            supplement = repo / ".github/ci/third-party"
+            supplement = repo / "packaging/licenses"
             supplement.mkdir(parents=True)
             (supplement / "README.md").write_text("provenance")
             upstream = supplement / "ros-upstream"

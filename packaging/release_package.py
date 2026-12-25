@@ -40,7 +40,7 @@ def nested_license_files(root):
 
 
 def copy_cargo_notices(metadata, repo, destination):
-    supplement = repo / ".github/ci/third-party"
+    supplement = repo / "packaging/licenses"
     packages = {(p["name"], p["version"]): p for p in metadata["packages"] if p.get("source")}
     inventory = cargo_inventory(metadata)
     for record in inventory:
@@ -151,7 +151,7 @@ def package_candidate(metadata, build, binary, repo, out, distro, image, commit)
         copy_document(repo / "Cargo.lock", root / "Cargo.lock")
         licenses = root / "THIRD_PARTY"
         cargo = copy_cargo_notices(metadata, repo, licenses)
-        ros = copy_ros_notices(generated_paths(build), licenses, repo / ".github/ci/third-party/ros-upstream")
+        ros = copy_ros_notices(generated_paths(build), licenses, repo / "packaging/licenses/ros-upstream")
         (root / "README.txt").write_text(
             f"anbai {version} / ROS 2 {distro.title()} / Linux AMD64\n\n"
             f"Install and source the matching ROS 2 distribution: source /opt/ros/{distro}/setup.bash\n"
