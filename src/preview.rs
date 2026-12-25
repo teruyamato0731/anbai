@@ -25,7 +25,10 @@ struct ScalarLocation {
 
 enum Location {
     Scalar(ScalarLocation),
-    Array(Vec<ScalarLocation>),
+    Array {
+        span: Range<usize>,
+        members: Vec<ScalarLocation>,
+    },
 }
 
 fn scalar_location(node: NodeRef<'_>) -> Result<ScalarLocation> {
@@ -124,7 +127,11 @@ fn flatten(
                     }
                     members.push(location);
                 }
-                Location::Array(members)
+                let span = value.span();
+                Location::Array {
+                    span: span.start..span.end,
+                    members,
+                }
             }
             _ => return Err("unsupported parameter source".into()),
         };
@@ -229,14 +236,13 @@ fn validate_replacement(source: &str, location: &ScalarLocation, token: &str) ->
 
 // Build the candidate once, in source order. Repeated full-file clones for
 // arrays with many changed elements would be quadratic.
-fn replace_many(source: &str, mut edits: Vec<(&ScalarLocation, String)>) -> Result<String> {
-    edits.sort_unstable_by_key(|(location, _)| location.span.start);
+fn replace_many(source: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String> {
+    edits.sort_unstable_by_key(|(span, _)| span.start);
     let mut candidate = String::with_capacity(source.len());
     let mut cursor = 0;
-    for (location, token) in edits {
-        validate_replacement(source, location, &token)?;
+    for (span, token) in edits {
         let unchanged = source
-            .get(cursor..location.span.start)
+            .get(cursor..span.start)
             .ok_or("overlapping or invalid save edits; file not saved")?;
         if candidate
             .len()
@@ -248,7 +254,7 @@ fn replace_many(source: &str, mut edits: Vec<(&ScalarLocation, String)>) -> Resu
         }
         candidate.push_str(unchanged);
         candidate.push_str(&token);
-        cursor = location.span.end;
+        cursor = span.end;
     }
     let tail = source.get(cursor..).ok_or("invalid source span")?;
     if candidate.len().saturating_add(tail.len()) > MAX_BYTES {
@@ -259,7 +265,8 @@ fn replace_many(source: &str, mut edits: Vec<(&ScalarLocation, String)>) -> Resu
 }
 
 fn replace(source: &str, location: &ScalarLocation, token: &str) -> Result<String> {
-    replace_many(source, vec![(location, token.to_owned())])
+    validate_replacement(source, location, token)?;
+    replace_many(source, vec![(location.span.clone(), token.to_owned())])
 }
 
 struct Scratch(PathBuf);
@@ -322,8 +329,8 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
 
 // Render only supported ROS scalars; the native parser must reproduce every
 // exact typed value before any candidate can be committed.
-fn save_token(value: &Value, location: &ScalarLocation) -> Result<String> {
-    match (value, location.style) {
+fn save_token(value: &Value, style: ScalarStyle) -> Result<String> {
+    match (value, style) {
         (Value::Bool(v), ScalarStyle::Plain) => Ok(v.to_string()),
         (Value::Int(v), ScalarStyle::Plain) => Ok(v.to_string()),
         (Value::Double(bits), ScalarStyle::Plain) => {
@@ -415,11 +422,197 @@ fn save_value(value: &ParameterValue) -> Result<Value> {
     })
 }
 
-fn collect_edits<'a>(
-    location: &'a Location,
+// Resize only a simple sequence whose inter-element trivia is entirely
+// delimiters and whitespace. Never guess the ownership of an item comment.
+fn resize_simple_array(
+    source: &str,
+    span: &Range<usize>,
+    members: &[ScalarLocation],
+    old: &[Value],
+    new: &[Value],
+) -> Result<(Range<usize>, String)> {
+    let first = members.first().ok_or("empty array cannot be resized")?;
+    let last = members.last().ok_or("empty array cannot be resized")?;
+    let prefix = source
+        .get(span.start..first.span.start)
+        .ok_or("invalid array span")?;
+    let suffix = source
+        .get(last.span.end..span.end)
+        .ok_or("invalid array span")?;
+    let flow = prefix.trim() == "[";
+    let unsupported =
+        "array length change requires a simple sequence without item comments; file not saved";
+    let default_separator;
+    if flow {
+        if !matches!(suffix.trim(), "]" | ",]")
+            && !suffix
+                .trim()
+                .strip_prefix(',')
+                .is_some_and(|s| s.trim() == "]")
+        {
+            return Err(unsupported.into());
+        }
+        default_separator = ", ".to_owned();
+    } else {
+        // First item must start on an ordinary indented block-sequence line.
+        let line_start = source[..first.span.start].rfind('\n').map_or(0, |i| i + 1);
+        let leading = &source[line_start..first.span.start];
+        let (indent, marker) = leading.split_once('-').ok_or(unsupported)?;
+        if !indent.bytes().all(|b| b == b' ')
+            || marker.is_empty()
+            || !marker.bytes().all(|b| b == b' ')
+        {
+            return Err(unsupported.into());
+        }
+        let last_line_tail = source[last.span.end..].split('\n').next().unwrap_or("");
+        if !last_line_tail.trim().is_empty() || !suffix.trim().is_empty() {
+            return Err(unsupported.into());
+        }
+        let newline = if line_start >= 2 && source.as_bytes()[line_start - 2] == b'\r' {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        default_separator = format!("{newline}{indent}-{marker}");
+    }
+    let mut separator = None;
+    for pair in members.windows(2) {
+        let gap = source
+            .get(pair[0].span.end..pair[1].span.start)
+            .ok_or("invalid array span")?;
+        if flow {
+            if gap.trim() != "," {
+                return Err(unsupported.into());
+            }
+        } else if gap != default_separator {
+            return Err(unsupported.into());
+        }
+        // Retain a common separator; mixed wrapping is conservatively rejected.
+        if separator.is_some_and(|previous| previous != gap) {
+            return Err(unsupported.into());
+        }
+        separator = Some(gap);
+    }
+    for member in members {
+        let token = source
+            .get(member.span.clone())
+            .ok_or("invalid array member span")?;
+        if token.contains(['\r', '\n']) {
+            return Err(unsupported.into());
+        }
+    }
+    let separator = separator.unwrap_or(&default_separator);
+    let replacement = render_array_members(source, members, old, new, separator, 0)?;
+    Ok((first.span.start..last.span.end, replacement))
+}
+
+fn render_array_members(
+    source: &str,
+    members: &[ScalarLocation],
+    old: &[Value],
+    new: &[Value],
+    separator: &str,
+    start: usize,
+) -> Result<String> {
+    let mut replacement = String::new();
+    for (index, value) in new.iter().enumerate().skip(start) {
+        if index != start {
+            replacement.push_str(separator);
+        }
+        let original = members.get(index).and_then(|m| source.get(m.span.clone()));
+        if old.get(index) == Some(value) && original.is_some_and(|s| !s.contains(['\r', '\n'])) {
+            replacement.push_str(original.ok_or("missing array member")?);
+        } else {
+            let style = match value {
+                Value::String(_) => match members.get(index).map(|m| m.style) {
+                    Some(ScalarStyle::SingleQuoted) => ScalarStyle::SingleQuoted,
+                    _ => ScalarStyle::DoubleQuoted,
+                },
+                _ => ScalarStyle::Plain,
+            };
+            // Canonical double quotes also represent control characters and line breaks.
+            let token = save_token(value, style).or_else(|error| {
+                if matches!(value, Value::String(_)) && style == ScalarStyle::SingleQuoted {
+                    save_token(value, ScalarStyle::DoubleQuoted)
+                } else {
+                    Err(error)
+                }
+            })?;
+            replacement.push_str(&token);
+        }
+        if replacement.len() > MAX_BYTES {
+            return Err("candidate too large".into());
+        }
+    }
+    Ok(replacement)
+}
+
+// Keep the byte-local fast path, and otherwise render only the target
+// sequence. Item comments may be removed when there is no safe correspondence.
+// Appending an unchanged prefix can preserve even item comments.
+fn resize_array(
+    source: &str,
+    span: &Range<usize>,
+    members: &[ScalarLocation],
+    old: &[Value],
+    new: &[Value],
+) -> Result<(Range<usize>, String)> {
+    if let Ok(edit) = resize_simple_array(source, span, members, old, new) {
+        return Ok(edit);
+    }
+    let first = members.first().ok_or("missing array member")?;
+    let last = members.last().ok_or("missing array member")?;
+    let sequence = source.get(span.clone()).ok_or("invalid array span")?;
+    let append = new.len() > old.len() && new.starts_with(old);
+    if sequence.starts_with('[') && sequence.ends_with(']') {
+        let suffix = source
+            .get(last.span.end..span.end - 1)
+            .ok_or("invalid array end")?;
+        if append && matches!(suffix.trim(), "" | ",") {
+            let appended = render_array_members(source, members, old, new, ", ", old.len())?;
+            return Ok((last.span.end..last.span.end, format!(", {appended}")));
+        }
+        let body = render_array_members(source, members, old, new, ", ", 0)?;
+        return Ok((span.start + 1..span.end - 1, body));
+    }
+
+    // A block sequence starts with an ordinary indented dash. Preserve the
+    // first dash, and end strictly before the last item's line terminator.
+    let line_start = source[..first.span.start].rfind('\n').map_or(0, |i| i + 1);
+    let leading = &source[line_start..first.span.start];
+    let (indent, marker) = leading
+        .split_once('-')
+        .ok_or("unsupported block sequence")?;
+    if !indent.bytes().all(|b| b == b' ') || marker.is_empty() || !marker.bytes().all(|b| b == b' ')
+    {
+        return Err("unsupported block sequence".into());
+    }
+    let newline = if line_start >= 2 && source.as_bytes()[line_start - 2] == b'\r' {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let separator = format!("{newline}{indent}-{marker}");
+    let tail = source[last.span.end..].split('\n').next().unwrap_or("");
+    let tail = tail.strip_suffix('\r').unwrap_or(tail);
+    if !(tail.trim().is_empty() || tail.trim_start().starts_with('#')) {
+        return Err("unsupported block sequence end".into());
+    }
+    let line_end = last.span.end + tail.len();
+    if append {
+        let appended = render_array_members(source, members, old, new, &separator, old.len())?;
+        return Ok((line_end..line_end, format!("{separator}{appended}")));
+    }
+    let body = render_array_members(source, members, old, new, &separator, 0)?;
+    Ok((first.span.start..line_end, body))
+}
+
+fn collect_edits(
+    source: &str,
+    location: &Location,
     old: &Value,
     new: &Value,
-    edits: &mut Vec<(&'a ScalarLocation, String)>,
+    edits: &mut Vec<(Range<usize>, String)>,
 ) -> Result<()> {
     if old == new {
         return Err("invalid save edit: unchanged value".into());
@@ -428,20 +621,31 @@ fn collect_edits<'a>(
         (Location::Scalar(location), old, new)
             if old.scalar_type().is_some() && old.scalar_type() == new.scalar_type() =>
         {
-            edits.push((location, save_token(new, location)?));
+            let token = save_token(new, location.style)?;
+            validate_replacement(source, location, &token)?;
+            edits.push((location.span.clone(), token));
         }
-        (Location::Array(members), Value::Array(old_kind, old), Value::Array(new_kind, new))
-            if old_kind == new_kind && matches!(*old_kind, 6..=9) =>
-        {
-            if old.is_empty() || old.len() != new.len() || old.len() != members.len() {
-                return Err("array length changes are not supported; file not saved".into());
+        (
+            Location::Array { span, members },
+            Value::Array(old_kind, old),
+            Value::Array(new_kind, new),
+        ) if old_kind == new_kind && matches!(*old_kind, 6..=9) => {
+            if old.is_empty() || new.is_empty() || old.len() != members.len() {
+                return Err("empty array or invalid array origin; file not saved".into());
             }
-            for ((location, old), new) in members.iter().zip(old).zip(new) {
-                if old.scalar_type().is_none() || old.scalar_type() != new.scalar_type() {
-                    return Err("invalid array element type".into());
-                }
-                if old != new {
-                    edits.push((location, save_token(new, location)?));
+            let expected = old[0].scalar_type();
+            if expected.is_none() || old.iter().chain(new).any(|v| v.scalar_type() != expected) {
+                return Err("invalid array element type".into());
+            }
+            if old.len() != new.len() {
+                edits.push(resize_array(source, span, members, old, new)?);
+            } else {
+                for ((location, old), new) in members.iter().zip(old).zip(new) {
+                    if old != new {
+                        let token = save_token(new, location.style)?;
+                        validate_replacement(source, location, &token)?;
+                        edits.push((location.span.clone(), token));
+                    }
                 }
             }
         }
@@ -468,7 +672,7 @@ pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) 
             .ok_or("missing original ROS value")?;
         let new = save_value(&change.value)?;
         let location = locations.get(&change.name).ok_or("missing source origin")?;
-        collect_edits(location, old, &new, &mut edits)?;
+        collect_edits(source, location, old, &new, &mut edits)?;
         target_values.insert(change.name.clone(), new);
     }
     let candidate = replace_many(source, edits)?;
@@ -591,7 +795,7 @@ mod tests {
             ],
         );
         let mut edits = Vec::new();
-        collect_edits(&map["/n"]["flow"], &old, &new, &mut edits).unwrap();
+        collect_edits(source, &map["/n"]["flow"], &old, &new, &mut edits).unwrap();
         assert_eq!(edits.len(), 2);
         let old = Value::Array(
             9,
@@ -604,7 +808,7 @@ mod tests {
                 Value::String("keep".into()),
             ],
         );
-        collect_edits(&map["/n"]["block"], &old, &new, &mut edits).unwrap();
+        collect_edits(source, &map["/n"]["block"], &old, &new, &mut edits).unwrap();
         assert_eq!(edits.len(), 3);
         let candidate = replace_many(source, edits).unwrap();
         let expected = source
@@ -614,8 +818,93 @@ mod tests {
 
         let mut edits = Vec::new();
         let different_length = Value::Array(9, vec![Value::String("new".into())]);
-        assert!(collect_edits(&map["/n"]["block"], &old, &different_length, &mut edits).is_err());
-        assert!(edits.is_empty());
+        collect_edits(
+            source,
+            &map["/n"]["block"],
+            &old,
+            &different_length,
+            &mut edits,
+        )
+        .unwrap();
+        let resized = replace_many(source, edits).unwrap();
+        assert!(resized.contains("      - 'new'\r\n/other:"));
+    }
+
+    #[test]
+    fn resize_arrays_preserves_delimiters_and_surrounding_source() {
+        for (source, expected) in [
+            (
+                "/n:\n  ros__parameters:\n    a: [1, 2] # keep\n    b: 1\n",
+                "/n:\n  ros__parameters:\n    a: [1, 3, 4] # keep\n    b: 1\n",
+            ),
+            (
+                "/n:\r\n  ros__parameters:\r\n    a:\r\n      - 1\r\n      - 2\r\n    b: 1\r\n",
+                "/n:\r\n  ros__parameters:\r\n    a:\r\n      - 1\r\n      - 3\r\n      - 4\r\n    b: 1\r\n",
+            ),
+            (
+                "/n:\n  ros__parameters:\n    a: [1,2,]\n",
+                "/n:\n  ros__parameters:\n    a: [1,3,4,]\n",
+            ),
+        ] {
+            let old = Value::Array(7, vec![Value::Int(1), Value::Int(2)]);
+            let new = Value::Array(7, vec![Value::Int(1), Value::Int(3), Value::Int(4)]);
+            let map = origins(source).unwrap();
+            let mut edits = Vec::new();
+            collect_edits(source, &map["/n"]["a"], &old, &new, &mut edits).unwrap();
+            let candidate = replace_many(source, edits).unwrap();
+            assert_eq!(candidate, expected);
+            let map = origins(&candidate).unwrap();
+            let short = Value::Array(7, vec![Value::Int(1)]);
+            let mut edits = Vec::new();
+            collect_edits(&candidate, &map["/n"]["a"], &new, &short, &mut edits).unwrap();
+            let reduced = replace_many(&candidate, edits).unwrap();
+            let map = origins(&reduced).unwrap();
+            let mut edits = Vec::new();
+            collect_edits(
+                &reduced,
+                &map["/n"]["a"],
+                &short,
+                &Value::Array(7, vec![]),
+                &mut edits,
+            )
+            .unwrap_err();
+            assert!(edits.is_empty());
+            assert!(
+                !reduced.contains("3") && !reduced.contains("4"),
+                "{reduced}"
+            );
+        }
+    }
+
+    #[test]
+    fn resize_preserves_comments_when_appending_and_rewrites_other_cases() {
+        for (source, appended, reduced) in [
+            (
+                "/n:\n  ros__parameters:\n    a: [1, # keep\n        2] # outer\n",
+                "/n:\n  ros__parameters:\n    a: [1, # keep\n        2, 3] # outer\n",
+                "/n:\n  ros__parameters:\n    a: [1] # outer\n",
+            ),
+            (
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1 # keep\n      - 2 # keep two\n    b: 9\n",
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1 # keep\n      - 2 # keep two\n      - 3\n    b: 9\n",
+                "/n:\n  ros__parameters:\n    a: # outer\n      - 1\n    b: 9\n",
+            ),
+        ] {
+            let old = Value::Array(7, vec![Value::Int(1), Value::Int(2)]);
+            let map = origins(source).unwrap();
+            for (new, expected) in [
+                (
+                    Value::Array(7, vec![Value::Int(1), Value::Int(2), Value::Int(3)]),
+                    appended,
+                ),
+                (Value::Array(7, vec![Value::Int(1)]), reduced),
+            ] {
+                let mut edits = Vec::new();
+                collect_edits(source, &map["/n"]["a"], &old, &new, &mut edits).unwrap();
+                assert_eq!(replace_many(source, edits).unwrap(), expected);
+                origins(expected).unwrap();
+            }
+        }
     }
 
     #[test]
