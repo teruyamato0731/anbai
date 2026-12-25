@@ -26,3 +26,16 @@ For the latter two, LICENSE is the unmodified
 [Apache License 2.0 text](https://www.apache.org/licenses/LICENSE-2.0.txt),
 not a fabricated project-specific copyright statement.
 Supplemental material must be reviewed when any of these versions changes.
+
+## Generated ROS interfaces
+
+Bloom's Debian copyright files for these interfaces point to the upstream
+repository rather than containing complete license text. The
+`ros-upstream/manifest.json` therefore identifies every reviewed interface
+package version in Jazzy and Lyrical, its pinned upstream commit, declared
+license, actual upstream license/NOTICE paths, and SHA256 of the preserved
+texts. Identical texts are stored once. BSD texts retain their distinct
+copyright holders, and the rosbag2 upstream NOTICE is included. The package
+builder requires a matching reviewed version and license declaration,
+verifies the text hashes, and includes the exact used manifest and texts
+in the archive. New interface versions require a new license review.

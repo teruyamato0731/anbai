@@ -63,8 +63,12 @@ def copy_cargo_notices(metadata, repo, destination):
     return inventory
 
 
-def copy_ros_notices(paths, destination):
+def copy_ros_notices(paths, destination, upstream):
     inventory = ros_inventory(paths)
+    reviewed = json.loads((upstream / "manifest.json").read_text())
+    used = {}
+    copied = set()
+    upstream_target = destination / "ros-upstream"
     root_by_name = {}
     for path in paths:
         root = next(p for p in path.parents if (p / "package.xml").is_file())
@@ -75,6 +79,22 @@ def copy_ros_notices(paths, destination):
     for record in inventory:
         if record["unowned_sources"] or not record["debian_packages"] or not record["declared_licenses"]:
             raise ValueError(f"incomplete ROS licensing inventory: {record['name']}")
+        key = f"{record['name']}@{record['version']}"
+        material = reviewed.get(key)
+        if not material or material["declared_licenses"] != record["declared_licenses"]:
+            raise ValueError(f"unreviewed ROS license version: {key}")
+        if not material["files"] or not any(f["file"].startswith("LICENSE") for f in material["files"]):
+            raise ValueError(f"missing upstream license text: {key}")
+        for document in material["files"]:
+            filename = document["file"]
+            if Path(filename).name != filename:
+                raise ValueError(f"invalid upstream notice filename: {filename}")
+            if sha256(upstream / filename) != document["sha256"]:
+                raise ValueError(f"upstream notice digest mismatch: {filename}")
+            if filename not in copied:
+                copy_document(upstream / filename, upstream_target / filename)
+                copied.add(filename)
+        used[key] = material
         target = destination / "ros" / record["name"]
         root = root_by_name[record["name"]]
         copy_document(root / "package.xml", target / "package.xml")
@@ -90,6 +110,19 @@ def copy_ros_notices(paths, destination):
                                                   copyright.read_text(errors="replace")))):
                 common = Path("/usr/share/common-licenses") / filename
                 copy_document(common, target / "debian" / name / "common-licenses" / filename)
+    (upstream_target / "manifest.json").write_text(json.dumps(used, indent=2, sort_keys=True) + "\n")
+    # Generated code can itself include notices; preserve any actual matching lines
+    # in the audit record, separately from the reviewed interface source licenses.
+    pattern = re.compile(r"copyright|spdx-license-identifier|licensed under|redistribution and use", re.I)
+    by_root = {root: name for name, root in root_by_name.items()}
+    for record in inventory:
+        record["generated_notice_lines"] = {}
+    by_package = {record["name"]: record for record in inventory}
+    for path in paths:
+        root = next(p for p in path.parents if p in by_root)
+        notices = [line for line in path.read_text(errors="replace").splitlines() if pattern.search(line)]
+        if notices:
+            by_package[by_root[root]]["generated_notice_lines"][str(path.relative_to(root))] = notices
     return inventory
 
 
@@ -118,7 +151,7 @@ def package_candidate(metadata, build, binary, repo, out, distro, image, commit)
         copy_document(repo / "Cargo.lock", root / "Cargo.lock")
         licenses = root / "THIRD_PARTY"
         cargo = copy_cargo_notices(metadata, repo, licenses)
-        ros = copy_ros_notices(generated_paths(build), licenses)
+        ros = copy_ros_notices(generated_paths(build), licenses, repo / ".github/ci/third-party/ros-upstream")
         (root / "README.txt").write_text(
             f"anbai {version} / ROS 2 {distro.title()} / Linux AMD64\n\n"
             f"Install and source the matching ROS 2 distribution: source /opt/ros/{distro}/setup.bash\n"

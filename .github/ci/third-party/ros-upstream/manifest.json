@@ -1,0 +1,670 @@
+{
+  "action_msgs@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "action_msgs@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "actionlib_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "actionlib_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "builtin_interfaces@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "builtin_interfaces@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "composition_interfaces@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "composition_interfaces@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "diagnostic_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "diagnostic_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "diagnostic_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "diagnostic_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "geometry_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "geometry_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "geometry_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "geometry_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "lifecycle_msgs@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "lifecycle_msgs@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "nav_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "nav_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "nav_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "nav_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "rcl_interfaces@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "rcl_interfaces@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "rmw_dds_common@3.1.1": {
+    "commit": "2e3ebf31850a8b05430fb44230ead2d566b8ff1d",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rmw_dds_common"
+  },
+  "rmw_dds_common@6.0.0": {
+    "commit": "2f00e6e9208e925d61330ea92f857b2e67d595ab",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rmw_dds_common"
+  },
+  "rosbag2_interfaces@0.26.11": {
+    "commit": "cb8fa198b93bfed90e2417b52b8645fb9ef89c2b",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      },
+      {
+        "file": "NOTICE-rosbag2",
+        "sha256": "ba067a110eb7557729e9e2ad5d3be5eb0a1758471f2ffee0557a99c5073770ef",
+        "upstream_path": "NOTICE"
+      }
+    ],
+    "repository": "ros2/rosbag2"
+  },
+  "rosbag2_interfaces@0.33.4": {
+    "commit": "059220ba38fae58d190d778b890bd9b6b79513e2",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      },
+      {
+        "file": "NOTICE-rosbag2",
+        "sha256": "ba067a110eb7557729e9e2ad5d3be5eb0a1758471f2ffee0557a99c5073770ef",
+        "upstream_path": "NOTICE"
+      }
+    ],
+    "repository": "ros2/rosbag2"
+  },
+  "rosgraph_msgs@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "rosgraph_msgs@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "sensor_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "sensor_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "sensor_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "sensor_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "service_msgs@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "service_msgs@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "shape_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "shape_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "shape_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "shape_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "statistics_msgs@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "statistics_msgs@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "std_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "std_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "std_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "std_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "std_srvs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "std_srvs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "std_srvs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "std_srvs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "stereo_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "stereo_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "stereo_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "stereo_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "tf2_msgs@0.36.23": {
+    "commit": "f702874b1c8535d6a038230ab2cda0ba5d521ebd",
+    "declared_licenses": [
+      "BSD"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-geometry2-BSD",
+        "sha256": "1b1e5ebcad699924203feced7205a4bbdf4f153d34065a19a8a4e107cf1e154b",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/geometry2"
+  },
+  "tf2_msgs@0.45.10": {
+    "commit": "0b06614aaf3a50ddd1298cb0d95224b0e3821b25",
+    "declared_licenses": [
+      "BSD"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-geometry2-BSD",
+        "sha256": "1b1e5ebcad699924203feced7205a4bbdf4f153d34065a19a8a4e107cf1e154b",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/geometry2"
+  },
+  "trajectory_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "trajectory_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "trajectory_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "trajectory_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "type_description_interfaces@2.0.4": {
+    "commit": "7aa3caf43377ea6ad615bc1040832e2c7566bfbe",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "type_description_interfaces@2.4.5": {
+    "commit": "b90e36e4adf5ed878efa2f365a84798f782618cd",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/rcl_interfaces"
+  },
+  "unique_identifier_msgs@2.5.1": {
+    "commit": "901599ee92c2ee949f42a5c5d821c92b3e515d69",
+    "declared_licenses": [
+      "BSD"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-unique_identifier_msgs-BSD",
+        "sha256": "7519e06b59f0f95cce60868686174422abf04cce419453477d77255b58d434d8",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/unique_identifier_msgs"
+  },
+  "unique_identifier_msgs@2.8.1": {
+    "commit": "b4779af6b3d3c45e710802a0e7f86113da281ae8",
+    "declared_licenses": [
+      "BSD"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-unique_identifier_msgs-BSD",
+        "sha256": "7519e06b59f0f95cce60868686174422abf04cce419453477d77255b58d434d8",
+        "upstream_path": "LICENSE"
+      }
+    ],
+    "repository": "ros2/unique_identifier_msgs"
+  },
+  "visualization_msgs@5.3.8": {
+    "commit": "a941f14bb318d8d904505ed935ccbb97f24a70a4",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "visualization_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  },
+  "visualization_msgs@5.9.3": {
+    "commit": "6099c3b82abe20da50bf410e8173127ea1d83d30",
+    "declared_licenses": [
+      "Apache License 2.0"
+    ],
+    "files": [
+      {
+        "file": "LICENSE-Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "upstream_path": "visualization_msgs/LICENSE"
+      }
+    ],
+    "repository": "ros2/common_interfaces"
+  }
+}
