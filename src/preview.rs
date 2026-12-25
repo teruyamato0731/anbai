@@ -310,6 +310,43 @@ pub(super) fn node_names(path: &Path) -> Result<Vec<String>> {
     Ok(origins(&read_source(path)?)?.into_keys().collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourcePosition {
+    pub(super) line: usize,
+    pub(super) byte_column: usize,
+    pub(super) utf16_column: usize,
+    // Editors using display columns may disagree on tabs or wide characters.
+    // Only specify their column if the prefix is unambiguously single-width.
+    pub(super) plain_column: Option<usize>,
+}
+
+fn parameter_position(source: &str, node: &str, parameter: &str) -> Result<SourcePosition> {
+    let origins = origins(source)?;
+    let location = origins
+        .get(node)
+        .and_then(|names| names.get(parameter))
+        .ok_or("target parameter not found in YAML")?;
+    let start = match location {
+        Location::Scalar(location) => location.span.start,
+        Location::Array { members, .. } => members.first().ok_or("empty array origin")?.span.start,
+    };
+    let preceding = source.get(..start).ok_or("invalid value origin")?;
+    let prefix = preceding.rsplit('\n').next().unwrap_or("");
+    let byte_column = prefix.len() + 1;
+    let plain = prefix.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    Ok(SourcePosition {
+        line: preceding.bytes().filter(|&b| b == b'\n').count() + 1,
+        byte_column,
+        utf16_column: prefix.encode_utf16().count() + 1,
+        plain_column: plain.then_some(byte_column),
+    })
+}
+
+// Re-read the source at editor launch rather than using a stale comparison.
+pub(super) fn source_position(path: &Path, node: &str, parameter: &str) -> Result<SourcePosition> {
+    parameter_position(&read_source(path)?, node, parameter)
+}
+
 pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
     read_text(&read_source(path)?, node)
 }
@@ -767,6 +804,49 @@ mod tests {
         let candidate = replace(source, location, "2.0").unwrap();
         assert_eq!(candidate, source.replace("kp: 1.0", "kp: 2.0"));
         assert!(replace(source, location, "2.0 # inject").is_err());
+    }
+
+    #[test]
+    fn parameter_positions_point_to_value_or_first_array_item() {
+        let source = concat!(
+            "# コメント\r\n",
+            "/n:\r\n  ros__parameters:\r\n",
+            "    nested:\r\n      gain: 1.0\r\n",
+            "    array:\r\n      - 1\r\n      - 2\r\n",
+            "    flat.gain: 2.0\r\n",
+            "/other:\r\n  ros__parameters:\r\n    array: [3, 4]\r\n",
+        );
+        for (node, name, line, col) in [
+            ("/n", "nested.gain", 5, 13),
+            ("/n", "array", 7, 9),
+            ("/n", "flat.gain", 9, 16),
+            ("/other", "array", 12, 13),
+        ] {
+            assert_eq!(
+                parameter_position(source, node, name).unwrap(),
+                SourcePosition {
+                    line,
+                    byte_column: col,
+                    utf16_column: col,
+                    plain_column: Some(col),
+                }
+            );
+        }
+        assert!(parameter_position(source, "/n", "absent").is_err());
+        assert!(parameter_position(source, "/missing", "array").is_err());
+        let ambiguous = "/n:\n  ros__parameters:\n    nested.gain: 1\n    nested:\n      gain: 2\n";
+        assert!(parameter_position(ambiguous, "/n", "nested.gain").is_err());
+        let flow = "/n: {ros__parameters: {label: \"試験😀\", target: 3}}";
+        let before = &flow[..flow.find("3}").unwrap()];
+        assert_eq!(
+            parameter_position(flow, "/n", "target").unwrap(),
+            SourcePosition {
+                line: 1,
+                byte_column: before.len() + 1,
+                utf16_column: before.encode_utf16().count() + 1,
+                plain_column: None,
+            }
+        );
     }
 
     #[test]

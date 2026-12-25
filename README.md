@@ -262,8 +262,17 @@ For a graphical editor, configure it to wait until the file is closed, for
 example `EDITOR='code --wait'`. The TUI restores the terminal while the editor
 runs and reads a fresh snapshot when it exits, including on nonzero exit.
 Editing does not apply any values to ROS; use an explicit Apply afterward.
-The shortcut is unavailable in the confirmation/help/detail panels or during
-an in-flight operation.
+From the parameter detail panel (Enter), press `e` to open the YAML at the
+selected parameter's value (the first item for arrays). Simple nano, vim/nvim,
+emacs/emacsclient and VS Code/VSCodium commands (including flags such as
+`EDITOR='code --wait'`) receive a line and column. Generic vi, or a nano/Emacs
+line prefix containing tabs or non-ASCII characters, uses line-only navigation
+rather than guessing the editor's display column. The current YAML source is read
+at launch, including exact node and nested parameter keys. If the source location
+is absent or the configured editor does not support this jump, the whole file
+is opened instead. After the editor closes, the comparison is refreshed and
+the selected parameter is retained if it still exists. The shortcut is
+unavailable in confirmation/help panels or during an in-flight operation.
 
 If quitting during a read, terminal restoration precedes waiting for the
 bounded current read to finish. The supported ROS distributions/platform remain

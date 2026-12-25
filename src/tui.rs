@@ -22,6 +22,7 @@ use ratatui::{
 };
 use std::{
     env,
+    ffi::{OsStr, OsString},
     io::{self, IsTerminal},
     path::{self, Path, PathBuf},
     process::Command,
@@ -40,6 +41,7 @@ enum Action {
     None,
     Refresh,
     Edit,
+    EditParameter(String),
     Prepare(Direction),
     Execute,
     Quit,
@@ -531,6 +533,16 @@ impl App {
             && key.kind == KeyEventKind::Press
             && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
         if let Some(panel) = &mut self.panel {
+            if key.code == KeyCode::Char('e')
+                && key.kind == KeyEventKind::Press
+                && key.modifiers == KeyModifiers::NONE
+                && let ReadOnlyPanel::Detail { row, .. } = panel
+            {
+                let name = self.rows[*row].name.clone();
+                // The old detail row cannot survive a refreshed snapshot.
+                self.panel = None;
+                return Action::EditParameter(name);
+            }
             let close_key = key.kind == KeyEventKind::Press
                 && (key.code == KeyCode::Esc
                     || (matches!(panel, ReadOnlyPanel::Detail { .. })
@@ -917,7 +929,7 @@ Enter    Parameter details / select item\n\
 Mouse    Click row, wheel to scroll\n\
 1/2/3    Files / Nodes / Parameters\n\
 Tab      Cycle panels\n\
-e        Edit YAML in external editor\n\
+e        Edit YAML / jump to parameter from details\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
 Enter/y  Confirm\n\
@@ -990,9 +1002,9 @@ fn detail_text(row: &ComparisonRow) -> Text<'static> {
 
 fn render_detail(frame: &mut Frame, row: &ComparisonRow, scroll: &mut PanelScroll) {
     let controls = if frame.area().width < 40 {
-        "Enter/Esc:close j/k:scroll"
+        "e:edit Esc:close j/k:scroll"
     } else {
-        "Enter/Esc: close | j/k: scroll"
+        "e: edit YAML | Enter/Esc: close | j/k: scroll"
     };
     render_read_only_panel(
         frame,
@@ -1216,29 +1228,98 @@ fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
 
 enum SessionExit {
     Quit,
-    Edit,
+    Edit(Option<String>),
 }
 
-fn open_editor(file: &Path) -> String {
-    let result = (|| {
+fn editor_arguments(
+    command: &OsStr,
+    file: &Path,
+    position: Option<preview::SourcePosition>,
+) -> (Vec<OsString>, bool) {
+    let fallback = || (vec![file.as_os_str().to_owned()], false);
+    let Some(position) = position else {
+        return fallback();
+    };
+    let line = position.line;
+    let Some(command) = command.to_str() else {
+        return fallback();
+    };
+    // Only recognize simple commands and flags. Arbitrary user shell commands
+    // retain the existing file-only contract rather than guessing their syntax.
+    let mut words = command.split_ascii_whitespace();
+    let Some(program) = words.next() else {
+        return fallback();
+    };
+    let simple = |word: &str| {
+        word.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_.-=:+".contains(&b))
+    };
+    if !simple(program) || !words.all(simple) {
+        return fallback();
+    }
+    let argument = |arg: String| (vec![arg.into(), file.as_os_str().to_owned()], true);
+    match Path::new(program).file_name().and_then(OsStr::to_str) {
+        Some("vim" | "nvim") => argument(format!("+call cursor({line},{})", position.byte_column)),
+        Some("nano") => argument(
+            position
+                .plain_column
+                .map_or_else(|| format!("+{line}"), |column| format!("+{line},{column}")),
+        ),
+        Some("emacs" | "emacsclient") => argument(position.plain_column.map_or_else(
+            || format!("+{line}"),
+            |column| format!("+{line}:{}", column - 1),
+        )),
+        // Generic vi has no portable column startup argument.
+        Some("vi") => argument(format!("+{line}")),
+        Some("code" | "code-insiders" | "codium") => {
+            let mut location = file.as_os_str().to_owned();
+            location.push(format!(":{line}:{}", position.utf16_column));
+            (vec!["--goto".into(), location], true)
+        }
+        _ => fallback(),
+    }
+}
+
+fn open_editor(file: &Path, parameter: Option<(&str, &str)>) -> String {
+    let result = (|| -> io::Result<_> {
         let file = path::absolute(file)?;
+        let position =
+            parameter.and_then(|(node, name)| preview::source_position(&file, node, name).ok());
         let mut command = env::var_os("VISUAL")
             .filter(|value| !value.is_empty())
             .or_else(|| env::var_os("EDITOR").filter(|value| !value.is_empty()))
             .unwrap_or_else(|| "vi".into());
-        // The user-configured editor command may include flags. Pass the file
-        // as a separate shell argument, never interpolate its path into code.
-        command.push(" \"$1\"");
-        Command::new("sh")
+        let (args, positioned) = editor_arguments(&command, &file, position);
+        let notice = if parameter.is_none() || positioned {
+            None
+        } else if position.is_none() {
+            Some("parameter location unavailable; opened file")
+        } else {
+            Some("editor line jump unsupported; opened file")
+        };
+        // The user-configured editor command may include flags. Pass the path
+        // and optional location as separate shell arguments, not shell code.
+        command.push(" \"$@\"");
+        let status = Command::new("sh")
             .arg("-c")
             .arg(command)
             .arg("anbai-editor")
-            .arg(file)
-            .status()
+            .args(args)
+            .status()?;
+        Ok((status, notice))
     })();
     match result {
-        Ok(status) if status.success() => "Editor closed".into(),
-        Ok(status) => format!("Editor exited ({status})"),
+        Ok((status, notice)) => {
+            let message = if status.success() {
+                "Editor closed".to_owned()
+            } else {
+                format!("Editor exited ({status})")
+            };
+            match notice {
+                Some(notice) => format!("{message}; {notice}"),
+                None => message,
+            }
+        }
         Err(error) => format!("Editor could not start: {error}"),
     }
 }
@@ -1804,7 +1885,10 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                         }
                         match app.handle(key) {
                             Action::Quit => return Ok(SessionExit::Quit),
-                            Action::Edit => return Ok(SessionExit::Edit),
+                            Action::Edit => return Ok(SessionExit::Edit(None)),
+                            Action::EditParameter(name) => {
+                                return Ok(SessionExit::Edit(Some(name)));
+                            }
                             Action::Refresh => {
                                 workspace.refresh_nodes();
                                 start_work(
@@ -1845,8 +1929,13 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
         });
         match session {
             Ok(SessionExit::Quit) => break Ok(()),
-            Ok(SessionExit::Edit) => {
-                editor_notice = Some(open_editor(workspace.path()));
+            Ok(SessionExit::Edit(parameter)) => {
+                editor_notice = Some(open_editor(
+                    workspace.path(),
+                    parameter
+                        .as_deref()
+                        .map(|name| (workspace.target.as_str(), name)),
+                ));
             }
             Err(error) => break Err(error),
         }
@@ -2100,7 +2189,6 @@ mod tests {
             KeyCode::Char('y'),
             KeyCode::Char('n'),
             KeyCode::Char('d'),
-            KeyCode::Char('e'),
         ] {
             assert!(app.handle(key(code)) == Action::None);
         }
@@ -2118,6 +2206,77 @@ mod tests {
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         assert!(app.panel.is_none());
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        assert!(
+            app.handle(key(KeyCode::Char('e')))
+                == Action::EditParameter("long.parameter.name".into())
+        );
+        assert!(app.panel.is_none());
+        assert!(app.differences_only);
+        assert_eq!(app.selected_name().as_deref(), Some("long.parameter.name"));
+    }
+
+    #[test]
+    fn editor_arguments_keep_file_and_location_separate() {
+        let file = Path::new("/tmp/robot 'test;$.yaml");
+        let position = preview::SourcePosition {
+            line: 42,
+            byte_column: 11,
+            utf16_column: 11,
+            plain_column: Some(11),
+        };
+        for (editor, expected) in [
+            ("vim", "+call cursor(42,11)"),
+            ("nvim --clean", "+call cursor(42,11)"),
+            ("/usr/bin/nano -l", "+42,11"),
+            ("emacsclient", "+42:10"),
+            ("vi", "+42"),
+        ] {
+            let (args, positioned) = editor_arguments(OsStr::new(editor), file, Some(position));
+            assert!(positioned);
+            assert_eq!(
+                args,
+                vec![OsString::from(expected), file.as_os_str().to_owned()]
+            );
+        }
+        let (args, positioned) = editor_arguments(OsStr::new("code --wait"), file, Some(position));
+        assert!(positioned);
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("--goto"),
+                OsString::from("/tmp/robot 'test;$.yaml:42:11")
+            ]
+        );
+        let wide = preview::SourcePosition {
+            byte_column: 17,
+            utf16_column: 12,
+            plain_column: None,
+            ..position
+        };
+        for (editor, expected) in [
+            ("vim", "+call cursor(42,17)"),
+            ("nano", "+42"),
+            ("emacs", "+42"),
+        ] {
+            assert_eq!(
+                editor_arguments(OsStr::new(editor), file, Some(wide)).0[0],
+                OsString::from(expected),
+            );
+        }
+        assert_eq!(
+            editor_arguments(OsStr::new("code --wait"), file, Some(wide)).0[1],
+            OsString::from("/tmp/robot 'test;$.yaml:42:12"),
+        );
+        for (editor, pos) in [
+            ("unknown-editor", Some(position)),
+            ("vim && echo hi", Some(position)),
+            ("nano", None),
+        ] {
+            let (args, positioned) = editor_arguments(OsStr::new(editor), file, pos);
+            assert!(!positioned);
+            assert_eq!(args, vec![file.as_os_str().to_owned()]);
+        }
     }
 
     #[test]
