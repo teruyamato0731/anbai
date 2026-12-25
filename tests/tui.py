@@ -110,7 +110,8 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"All parameters", b"3.5", b"1.25")
             path.write_bytes(original)
             press(b"r")
-            wait_for(b"All parameters", b"1.0", b"1.25")
+            wait_for(b"Refreshing")
+            wait_for(b"a: apply", b"All parameters", b"1.0", b"1.25")
         else:
             press(b"\r")
             wait_for(b"All parameters", b"a: apply", b"s: save")
