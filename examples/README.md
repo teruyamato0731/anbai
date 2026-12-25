@@ -6,7 +6,7 @@ For a ready-to-run container without a host ROS 2 installation, see the
 This example is a parameter-only node. It does not control hardware. Use a
 new temporary directory and an unused ROS domain, not your robot's domain.
 Run in two local terminals, in the repository root. The build instructions
-and supported ROS distributions are in the [main README](../README.md).
+and supported ROS distributions are in the [installation guide](../docs/installation.md).
 Use the same sourced ROS installation in both terminals.
 
 Terminal 1:
@@ -41,7 +41,7 @@ cp examples/robot.yaml "$work/robot.yaml"
    inspect the reversed direction and new value, then `y` to confirm.
    Wait for automatic refresh and inspect the file; only the gain token changed, and the
    comment should remain intact.
-5. Press Tab to select `/anbai_demo/drive` and compare its own `wheel_radius`. Apply and Save still affect just the selected node; Tab returns to the other node.
+5. Press `2` to focus Nodes, then use arrows and Space or Enter to select `/anbai_demo/drive` and compare its own `wheel_radius`. Apply and Save still affect just the selected node. Select the controller again to return.
 6. Quit, stop the demo nodes with Ctrl-C, and remove the temporary directory
    when finished, if desired.
 
