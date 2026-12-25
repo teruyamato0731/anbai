@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 jobs:
-  amd64:
-    name: ROS 2 ${{ matrix.distro }} / AMD64
+  build:
+    name: Build ROS 2 ${{ matrix.distro }} / AMD64
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -20,7 +20,7 @@ jobs:
           - distro: Lyrical
             image: ros:lyrical-ros-base-resolute
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build locked dependencies and run unit tests
@@ -28,8 +28,8 @@ jobs:
           ROS_IMAGE: ${{ matrix.image }}
         run: |
           docker pull "$ROS_IMAGE"
-          docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE"
-          docker build --build-arg ROS_IMAGE="$ROS_IMAGE" -f .github/ci/Dockerfile -t anbai-builder .
+          docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE" > "$RUNNER_TEMP/ros-image"
+          docker build --build-arg ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")" -f .github/ci/Dockerfile -t anbai-builder .
           docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-builder bash -ec '
             cp -r /checkout/. /tmp/anbai
             cd /tmp/anbai
@@ -38,32 +38,62 @@ jobs:
             cargo build --locked
             cp target/debug/anbai /out/anbai
           '
+      - name: Pack the tested binary and ROS image reference
+        run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/anbai-ci.tar" anbai ros-image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anbai-ci-${{ matrix.distro }}
+          path: ${{ runner.temp }}/anbai-ci.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  integration:
+    name: ROS 2 ${{ matrix.distro }} / ${{ matrix.suite }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [Jazzy, Lyrical]
+        suite: [read, cli-write, tui-write]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: anbai-ci-${{ matrix.distro }}
+          path: ${{ runner.temp }}
+      - name: Restore the tested binary and exact ROS base image
+        run: |
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/anbai-ci.tar"
+          test -x "$RUNNER_TEMP/anbai"
+          ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")"
+          docker pull "$ROS_IMAGE"
+          echo "ROS_IMAGE=$ROS_IMAGE" >> "$GITHUB_ENV"
       - name: Run binary in unmodified ROS base image
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'read'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=81 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 110 bash /tests/smoke.sh
       - name: Preview local YAML without ROS nodes or file writes
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'read'
         run: |
           docker run --rm --network none \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 60 bash /tests/preview.sh
       - name: Compare live values with an unmodified YAML snapshot
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'read'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=82 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 110 bash /tests/compare.sh
       - name: Apply typed parameters only to isolated fixture nodes
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'cli-write'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=83 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -71,8 +101,7 @@ jobs:
             "$ROS_IMAGE" timeout --kill-after=5 140 bash /tests/apply.sh
 
       - name: Save typed live parameters to disposable YAML files
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'cli-write'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=84 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -80,8 +109,7 @@ jobs:
             "$ROS_IMAGE" timeout --kill-after=5 160 python3 /tests/save.py
 
       - name: Inspect comparison TUI in a real PTY with an isolated ROS fixture
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'read'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=85 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -89,8 +117,7 @@ jobs:
             "$ROS_IMAGE" timeout --kill-after=5 100 python3 /tests/tui.py
 
       - name: Verify explicit TUI apply/save in an isolated PTY and ROS fixture
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'tui-write'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=86 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -98,8 +125,7 @@ jobs:
             "$ROS_IMAGE" timeout --kill-after=5 200 python3 /tests/tui_write.py
 
       - name: Verify the user-facing disposable demo
-        env:
-          ROS_IMAGE: ${{ matrix.image }}
+        if: matrix.suite == 'read'
         run: |
           docker run --rm --network none -e ROS_DOMAIN_ID=87 \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
