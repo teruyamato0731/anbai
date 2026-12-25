@@ -11,6 +11,10 @@ cleanup() {
 }
 trap cleanup EXIT
 /anbai --help | grep 'Usage:' >/dev/null
+# Version is available even with invalid ROS context settings.
+version=$(ROS_DOMAIN_ID=invalid /anbai --version)
+[[ $version =~ ^anbai\ [0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+[[ $(ROS_DOMAIN_ID=invalid /anbai -V) == "$version" ]]
 status=0
 /anbai fetch relative >"$tmp/invalid.out" 2>"$tmp/invalid.err" || status=$?
 [[ $status == 2 && ! -s $tmp/invalid.out ]]

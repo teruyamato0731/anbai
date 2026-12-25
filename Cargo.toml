@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Explicit comparison and synchronization of ROS 2 node parameters"
+license = "MIT"
+repository = "https://github.com/teruyamato0731/anbai"
+readme = "README.md"
 
 [dependencies]
 rclrs = "=0.8.0"

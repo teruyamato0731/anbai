@@ -3,6 +3,9 @@
 Commands assume `anbai` is on your PATH; see [installation](installation.md).
 All targets use exact fully qualified node names.
 
+Use `anbai --version` (or `anbai -V`) to identify the installed version.
+Like `--help`, it does not initialize the ROS graph.
+
 ## Discover nodes and fetch values
 
 ```sh
