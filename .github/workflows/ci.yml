@@ -8,17 +8,25 @@ permissions:
   contents: read
 jobs:
   build:
-    name: Build ROS 2 ${{ matrix.distro }} / AMD64
-    runs-on: ubuntu-24.04
+    name: Build ROS 2 ${{ matrix.distro }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        distro: [Jazzy, Lyrical]
+        arch: [amd64, arm64]
         include:
           - distro: Jazzy
             image: ros:jazzy-ros-base-noble
           - distro: Lyrical
             image: ros:lyrical-ros-base-resolute
+          - arch: amd64
+            runner: ubuntu-24.04
+            machine: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,8 +34,12 @@ jobs:
       - name: Build locked dependencies and run unit tests
         env:
           ROS_IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+          MACHINE: ${{ matrix.machine }}
         run: |
-          docker pull "$ROS_IMAGE"
+          test "$(uname -m)" = "$MACHINE"
+          docker pull --platform "linux/$ARCH" "$ROS_IMAGE"
+          test "$(docker image inspect --format '{{.Architecture}}' "$ROS_IMAGE")" = "$ARCH"
           docker image inspect --format '{{index .RepoDigests 0}}' "$ROS_IMAGE" > "$RUNNER_TEMP/ros-image"
           docker build --build-arg ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")" -f .github/ci/Dockerfile -t anbai-builder .
           docker run --rm -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP:/out" anbai-builder bash -ec '
@@ -42,35 +54,48 @@ jobs:
         run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/anbai-ci.tar" anbai ros-image
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: anbai-ci-${{ matrix.distro }}
+          name: anbai-ci-${{ matrix.distro }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/anbai-ci.tar
           if-no-files-found: error
           retention-days: 7
 
   integration:
-    name: ROS 2 ${{ matrix.distro }} / ${{ matrix.suite }}
+    name: ROS 2 ${{ matrix.distro }} / ${{ matrix.arch }} / ${{ matrix.suite }}
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         distro: [Jazzy, Lyrical]
+        arch: [amd64, arm64]
         suite: [read, cli-write, tui-write]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            machine: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: anbai-ci-${{ matrix.distro }}
+          name: anbai-ci-${{ matrix.distro }}-${{ matrix.arch }}
           path: ${{ runner.temp }}
       - name: Restore the tested binary and exact ROS base image
+        env:
+          ARCH: ${{ matrix.arch }}
+          MACHINE: ${{ matrix.machine }}
         run: |
+          test "$(uname -m)" = "$MACHINE"
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/anbai-ci.tar"
           test -x "$RUNNER_TEMP/anbai"
           ROS_IMAGE="$(cat "$RUNNER_TEMP/ros-image")"
-          docker pull "$ROS_IMAGE"
+          docker pull --platform "linux/$ARCH" "$ROS_IMAGE"
+          test "$(docker image inspect --format '{{.Architecture}}' "$ROS_IMAGE")" = "$ARCH"
           echo "ROS_IMAGE=$ROS_IMAGE" >> "$GITHUB_ENV"
       - name: Run binary in unmodified ROS base image
         if: matrix.suite == 'read'
