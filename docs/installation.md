@@ -7,10 +7,7 @@
 | Jazzy | 24.04 (Noble) | AMD64 |
 | Lyrical | 26.04 (Resolute) | AMD64 |
 
-CI builds and runs integration tests against the official ROS base images for
-both distributions. Build against the ROS distribution in which the binary
-will run. ARM64, other ROS 2 distributions and additional middleware
-configurations have not been validated.
+CI builds and runs integration tests on AMD64 and ARM64 against the official ROS base images for both distributions. The table lists the v0.1.0 release binary platforms; ARM64 release archives are not yet available. Build against the ROS distribution in which the binary will run. Other ROS 2 distributions and additional middleware configurations have not been validated.
 
 ## Install a release binary
 

@@ -1,6 +1,6 @@
 [tasks."demo:build"]
 description = "Build a local demo image from the current working tree"
-run = "docker build --platform linux/amd64 -f examples/docker/Dockerfile -t anbai-demo:local ."
+run = "docker build -f examples/docker/Dockerfile -t anbai-demo:local ."
 
 [tasks."demo:run"]
 description = "Run the existing local demo image in an isolated terminal"
