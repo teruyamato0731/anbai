@@ -24,3 +24,7 @@ description = "Build and show all five comparison statuses"
 depends = ["demo:build"]
 raw = true
 run = "docker run --rm -it --network none --pull never anbai-demo:local /usr/local/bin/anbai-demo statuses"
+
+[tasks."release:prepare"]
+description = "Build and verify Jazzy and Lyrical release archives from clean main (no publication)"
+run = "bash packaging/prepare.sh"
