@@ -3,10 +3,11 @@ set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
-if [[ $(uname -m) != x86_64 ]]; then
-    echo "Prepare the AMD64 release on a native AMD64 host." >&2
-    exit 2
-fi
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "Prepare on a native AMD64 or ARM64 host." >&2; exit 2 ;;
+esac
 if [[ $(git branch --show-current) != main || -n $(git status --porcelain) ]]; then
     echo "Release preparation requires a clean main checkout." >&2
     exit 2
@@ -31,7 +32,7 @@ mkdir -- "$out" # Refuse to overwrite any existing preparation.
 
 prepare_distro() {
     local distro=$1 image=$2 archive dir log
-    archive="anbai-$version-ros-$distro-linux-amd64.tar.gz"
+    archive="anbai-$version-ros-$distro-linux-$arch.tar.gz"
     dir="$out/$distro"
     log="$out/$distro.log"
     printf 'Building and testing %s (log: %s)\n' "$distro" "$log"
@@ -41,14 +42,14 @@ prepare_distro() {
         echo "Preparation failed; inspect $log before retrying in a fresh output directory." >&2
         return 1
     fi
-    python3 - "$dir/build-info.json" "$version" "$distro" "$commit" <<'PY'
+    python3 - "$dir/build-info.json" "$version" "$distro" "$commit" "$arch" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, version, distro, commit = sys.argv[1:]
+path, version, distro, commit, arch = sys.argv[1:]
 info = json.loads(Path(path).read_text())
-expected = {"version": version, "ros_distribution": distro, "architecture": "amd64",
+expected = {"version": version, "ros_distribution": distro, "architecture": arch,
             "source_commit": commit}
 for key, value in expected.items():
     if info.get(key) != value:
@@ -66,8 +67,8 @@ if [[ $(git rev-parse HEAD) != "$commit" || -n $(git status --porcelain) ]]; the
 fi
 (
     cd "$out"
-    sha256sum "anbai-$version-ros-jazzy-linux-amd64.tar.gz" \
-              "anbai-$version-ros-lyrical-linux-amd64.tar.gz" > SHA256SUMS
+    sha256sum "anbai-$version-ros-jazzy-linux-$arch.tar.gz" \
+              "anbai-$version-ros-lyrical-linux-$arch.tar.gz" > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
 printf '%s\n' "$commit" > "$out/source-commit"
