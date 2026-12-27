@@ -1,8 +1,9 @@
-# Docker demo (AMD64)
+# Docker demo
 
 Try anbai with ROS 2 Lyrical and a disposable parameter node, without
 installing ROS 2 or Rust on your host.
 
+The image supports Linux AMD64 and ARM64; Docker selects the matching image automatically.
 Run the [demo image](https://github.com/teruyamato0731/anbai/pkgs/container/anbai-demo):
 
 ```sh
@@ -28,6 +29,7 @@ The demo starts with fresh temporary files and prints the final YAML on exit.
 No host mounts or ROS network access are required.
 
 To run an exact commit, use the tag `sha-<full commit SHA>-lyrical`.
+Multi-platform tags are available for commits after ARM64 support was added; older preview tags may be AMD64-only.
 
 ## Build locally
 
@@ -55,6 +57,7 @@ value. Apply/save are expected to reject the invalid plan in that scenario.
 For an existing image, append `/usr/local/bin/anbai-demo statuses` to the Docker
 run command.
 
+Local builds use Docker's native platform (AMD64 or ARM64) by default.
 The local image is separate from the registry image. No merge or push is needed.
 
 The build uses Docker BuildKit cache mounts for downloaded Cargo crates and
