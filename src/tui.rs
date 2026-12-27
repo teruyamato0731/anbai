@@ -257,6 +257,7 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
     }
     items.extend([
         (filter, Style::default()),
+        (if wide { "/: search" } else { "/" }, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
@@ -272,11 +273,22 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
                 ("s: save", direction_style(Direction::Save)),
                 ("1/2/3", Style::default()),
                 ("Tab", Style::default()),
+                ("/", Style::default()),
                 ("q", Style::default()),
                 ("?", Style::default()),
             ];
         } else {
-            items.truncate(6);
+            items = vec![
+                ("a: apply", direction_style(Direction::Apply)),
+                ("s: save", direction_style(Direction::Save)),
+                (filter, Style::default()),
+                ("/", Style::default()),
+                ("q", Style::default()),
+                ("?", Style::default()),
+            ];
+            if width >= 36 {
+                items.insert(4, ("r", Style::default()));
+            }
         }
     }
     let mut spans = Vec::new();
@@ -293,6 +305,25 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
         used += prefix.len() + label.len();
     }
     Line::from(spans)
+}
+
+// Keep the end of the editable filter visible on narrow terminals.
+fn query_suffix(query: &str, width: u16) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let escaped = query.escape_debug().to_string();
+    if Line::raw(escaped.as_str()).width() <= usize::from(width) {
+        return escaped;
+    }
+    let mut start = escaped.len();
+    for (index, _) in escaped.char_indices().rev() {
+        if Line::raw(&escaped[index..]).width() + 1 > usize::from(width) {
+            break;
+        }
+        start = index;
+    }
+    format!("…{}", &escaped[start..])
 }
 
 fn preview_text(description: &str) -> Text<'_> {
@@ -325,9 +356,16 @@ fn preview_text(description: &str) -> Text<'_> {
     )
 }
 
+struct Search {
+    previous_query: String,
+    previous_selection: Option<String>,
+}
+
 struct App {
     rows: Vec<ComparisonRow>,
     differences_only: bool,
+    query: String,
+    search: Option<Search>,
     selection: TableState,
     has_snapshot: bool,
     busy: Option<Job>,
@@ -347,6 +385,8 @@ impl App {
         Self {
             rows: Vec::new(),
             differences_only: false,
+            query: String::new(),
+            search: None,
             selection: TableState::default(),
             has_snapshot: false,
             busy: None,
@@ -362,11 +402,61 @@ impl App {
         }
     }
 
+    fn visible_entries(&self) -> impl Iterator<Item = (usize, &ComparisonRow)> {
+        let query = self.query.to_lowercase();
+        self.rows.iter().enumerate().filter(move |(_, row)| {
+            (!self.differences_only || row.status != Status::Same)
+                && (query.is_empty() || row.name.to_lowercase().contains(&query))
+        })
+    }
+
     fn entries(&self) -> Vec<&ComparisonRow> {
-        self.rows
-            .iter()
-            .filter(|row| !self.differences_only || row.status != Status::Same)
-            .collect()
+        self.visible_entries().map(|(_, row)| row).collect()
+    }
+
+    fn begin_search(&mut self) {
+        self.search = Some(Search {
+            previous_query: self.query.clone(),
+            previous_selection: self.selected_name(),
+        });
+    }
+
+    fn handle_search(&mut self, key: KeyEvent) -> Action {
+        let selected = self.selected_name();
+        let normal = key.modifiers == KeyModifiers::NONE;
+        let press = key.kind == KeyEventKind::Press;
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Action::Quit;
+            }
+            KeyCode::Esc if normal && press => {
+                if let Some(search) = self.search.take() {
+                    self.query = search.previous_query;
+                    self.select_name(search.previous_selection);
+                }
+                return Action::None;
+            }
+            KeyCode::Enter if normal && press => {
+                self.search = None;
+                return Action::None;
+            }
+            KeyCode::Backspace if normal => {
+                self.query.pop();
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.query.clear();
+            }
+            KeyCode::Char(ch)
+                if !ch.is_control()
+                    && (normal || key.modifiers == KeyModifiers::SHIFT)
+                    && self.query.chars().count() < 128 =>
+            {
+                self.query.push(ch);
+            }
+            _ => return Action::None,
+        }
+        self.select_name(selected);
+        Action::None
     }
 
     fn selected_name(&self) -> Option<String> {
@@ -503,6 +593,9 @@ impl App {
             // Never claim to cancel it or start another action.
             return Action::None;
         }
+        if self.search.is_some() {
+            return self.handle_search(key);
+        }
         if quit_key(key) {
             return Action::Quit;
         }
@@ -571,14 +664,11 @@ impl App {
             && !self.must_refresh
             && self.error.is_none()
         {
-            if let Some(row) = self.selection.selected().and_then(|index| {
-                self.rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| !self.differences_only || row.status != Status::Same)
-                    .nth(index)
-                    .map(|(row, _)| row)
-            }) {
+            if let Some(row) = self
+                .selection
+                .selected()
+                .and_then(|index| self.visible_entries().nth(index).map(|(row, _)| row))
+            {
                 self.panel = Some(ReadOnlyPanel::Detail {
                     row,
                     scroll: PanelScroll::default(),
@@ -596,6 +686,14 @@ impl App {
                 .selection
                 .select((count > 0).then_some(index.saturating_sub(1))),
             KeyCode::Char('d') if key.kind == KeyEventKind::Press => self.toggle_filter(),
+            KeyCode::Char('/')
+                if key.kind == KeyEventKind::Press
+                    && self.has_snapshot
+                    && !self.must_refresh
+                    && self.error.is_none() =>
+            {
+                self.begin_search();
+            }
             KeyCode::Char('r') if key.kind == KeyEventKind::Press && self.busy.is_none() => {
                 return Action::Refresh;
             }
@@ -811,7 +909,9 @@ impl App {
         );
         frame.render_stateful_widget(table, table_area, &mut self.selection);
         if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
-            let message = if self.differences_only {
+            let message = if !self.query.is_empty() {
+                "No matching parameters"
+            } else if self.differences_only {
                 "No differences"
             } else {
                 "No parameters"
@@ -838,8 +938,27 @@ impl App {
                 Span::styled(label, Style::default().fg(Color::Yellow)),
                 Span::raw(" | q: quit"),
             ])
+        } else if self.search.is_some() {
+            let hint = if footer.width >= 64 {
+                "Enter: keep Esc: cancel | /"
+            } else {
+                "Enter/Esc | /"
+            };
+            Line::from(vec![
+                Span::styled(hint, Style::default().fg(Color::Green)),
+                Span::raw(query_suffix(
+                    &self.query,
+                    footer.width.saturating_sub(hint.len() as u16),
+                )),
+            ])
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
+        } else if !self.query.is_empty() {
+            Line::from(vec![
+                Span::styled("Filter: /", Style::default().fg(Color::Green)),
+                Span::raw(self.query.escape_debug().to_string()),
+                Span::raw(" | /: edit | a/s: all | d: diff | ?: help"),
+            ])
         } else {
             shortcut_line(footer.width, self.differences_only, self.show_target)
         };
@@ -851,7 +970,17 @@ impl App {
         self.can_confirm = false;
         self.parameter_rows = Rect::default();
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-            frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
+            let hint = if self.search.is_some() {
+                "Esc: cancel search | Ctrl-C: quit"
+            } else {
+                "q: quit (except during write)"
+            };
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "terminal too small\nResize; confirmation disabled\n{hint}"
+                )),
+                area,
+            );
             return;
         }
         // Only a confirmed write hides the comparison until a fresh snapshot
@@ -922,6 +1051,8 @@ const HELP_TEXT: &str = "\
 a        Apply: File -> Live\n\
 s        Save: File <- Live\n\
 d        Toggle differences\n\
+/        Filter parameter names\n\
+Enter    Keep search; Esc restores; Ctrl-U clears text\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 Space    Select file / node\n\
@@ -1646,7 +1777,7 @@ impl Workspace {
     // A mouse event only changes focus/cursor or scrolls a modal. A file or
     // node becomes active with Space/Enter, and writes still need keyboard confirmation.
     fn handle_mouse(&mut self, app: &mut App, mouse: MouseEvent) {
-        if app.busy.is_some() || mouse.modifiers != KeyModifiers::NONE {
+        if app.busy.is_some() || app.search.is_some() || mouse.modifiers != KeyModifiers::NONE {
             return;
         }
         let scroll_down = match mouse.kind {
@@ -1812,6 +1943,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                         if app.busy.is_none()
                             && app.preview.is_none()
                             && app.panel.is_none()
+                            && app.search.is_none()
                             && !quit_key(key)
                         {
                             let press = key.kind == KeyEventKind::Press;
@@ -2114,6 +2246,60 @@ mod tests {
         assert!(app.state_label().contains("failed\\ncontrol"));
         assert_eq!(app.selected_name().as_deref(), Some("b"));
         assert!(app.handle(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) == Action::Quit);
+    }
+
+    #[test]
+    fn search_keeps_row_identity_and_consumes_commands() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.finish_refresh(Ok(vec![
+            entry("same.gain", Status::Same),
+            entry("motor.Gain", Status::Different),
+            entry("robot.speed", Status::Different),
+            entry("日本語", Status::Different),
+        ]));
+        app.handle(key(KeyCode::Down));
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Char('/')));
+        for ch in "gain".chars() {
+            assert!(app.handle(key(KeyCode::Char(ch))) == Action::None);
+        }
+        assert_eq!(app.entries().len(), 2);
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        assert!(display(&mut app, 80, 24).contains("Enter: keep Esc: cancel | /gain"));
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        app.toggle_filter();
+        assert_eq!(app.entries().len(), 1);
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Enter));
+        assert!(matches!(
+            app.panel,
+            Some(ReadOnlyPanel::Detail { row: 1, .. })
+        ));
+        app.handle(key(KeyCode::Esc));
+        app.handle(key(KeyCode::Char('/')));
+        for ch in "asreq123".chars() {
+            assert!(app.handle(key(KeyCode::Char(ch))) == Action::None);
+        }
+        assert!(app.entries().is_empty());
+        assert!(display(&mut app, 80, 24).contains("No matching parameters"));
+        app.handle(key(KeyCode::Esc));
+        assert_eq!(app.query, "gain");
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Char('/')));
+        app.handle(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for ch in "日本語".chars() {
+            app.handle(key(KeyCode::Char(ch)));
+        }
+        app.handle(key(KeyCode::Backspace));
+        app.handle(key(KeyCode::Enter));
+        assert_eq!(app.query, "日本");
+        assert_eq!(app.selected_name().as_deref(), Some("日本語"));
+        app.finish_refresh(Ok(vec![entry("日本語", Status::Different)]));
+        assert_eq!(app.selected_name().as_deref(), Some("日本語"));
+        assert_eq!(query_suffix("abcdef", 4), "…def");
+        assert_eq!(query_suffix("日本語", 3), "…語");
+        assert_eq!(query_suffix("abc", 0), "");
     }
 
     #[test]

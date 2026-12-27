@@ -22,6 +22,7 @@ It requires an interactive terminal. The first read starts automatically.
 | Space / Enter | Select the highlighted file or node |
 | Enter (parameters) | Inspect the highlighted parameter |
 | `d` | Toggle differences only |
+| `/` | Search parameter names |
 | `r` | Refresh the current target |
 | `e` | Open the external editor |
 | `a` / `s` | Prepare Apply / Save (parameters panel) |
@@ -40,6 +41,15 @@ Selecting a file reads its YAML nodes, not the live graph. Changing the pair
 discards the previous snapshot and reads the new target without writing.
 
 ## Parameter comparison
+
+Press `/` in the Parameters panel to filter names by case-insensitive substring.
+The results update as you type, Enter retains the filter, and Escape restores
+the previous filter and selection. Backspace removes a character; Ctrl-U
+clears the text. Press `/` again, Ctrl-U, then Enter to show all names.
+Search combines with `d` (differences only), survives a refresh, and resets
+when changing the active file or node. While entering text, navigation and
+write shortcuts are disabled. Apply/Save still prepares **all** file parameters,
+not just search results.
 
 | Marker | Status |
 | --- | --- |
