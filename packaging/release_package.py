@@ -131,14 +131,27 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def package_candidate(metadata, build, binary, repo, out, distro, image, commit):
+def validate_elf_architecture(binary, arch):
+    # ELF64, little-endian, version 1, e_machine at offset 18.
+    machines = {"amd64": 62, "arm64": 183}
+    if arch not in machines:
+        raise ValueError(f"unsupported architecture: {arch}")
+    with binary.open("rb") as file:
+        header = file.read(20)
+    if (len(header) != 20 or header[:7] != b"\x7fELF\x02\x01\x01"
+            or int.from_bytes(header[18:20], "little") != machines[arch]):
+        raise ValueError(f"binary ELF architecture does not match {arch}")
+
+
+def package_candidate(metadata, build, binary, repo, out, distro, arch, image, commit):
+    validate_elf_architecture(binary, arch)
     project = next(p for p in metadata["packages"] if p["name"] == "anbai" and not p.get("source"))
     version = project["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError(f"unexpected release version: {version}")
     if distro not in ("jazzy", "lyrical"):
         raise ValueError(f"unsupported ROS distribution: {distro}")
-    name = f"anbai-{version}-ros-{distro}-linux-amd64"
+    name = f"anbai-{version}-ros-{distro}-linux-{arch}"
     archive = out / (name + ".tar.gz")
     if archive.exists():
         raise ValueError(f"refusing to overwrite {archive}")
@@ -153,13 +166,13 @@ def package_candidate(metadata, build, binary, repo, out, distro, image, commit)
         cargo = copy_cargo_notices(metadata, repo, licenses)
         ros = copy_ros_notices(generated_paths(build), licenses, repo / "packaging/licenses/ros-upstream")
         (root / "README.txt").write_text(
-            f"anbai {version} / ROS 2 {distro.title()} / Linux AMD64\n\n"
+            f"anbai {version} / ROS 2 {distro.title()} / Linux {arch.upper()}\n\n"
             f"Install and source the matching ROS 2 distribution: source /opt/ros/{distro}/setup.bash\n"
             "Run ./anbai --help. ROS shared libraries are not included.\n"
             "LICENSE and THIRD_PARTY contain licensing materials.\n"
             "Documentation: https://github.com/teruyamato0731/anbai/tree/v" + version + "/docs\n"
         )
-        info = {"version": version, "ros_distribution": distro, "architecture": "amd64",
+        info = {"version": version, "ros_distribution": distro, "architecture": arch,
                 "ros_image": image, "source_commit": commit,
                 "executable_sha256": sha256(root / "anbai")}
         (root / "BUILD-INFO.json").write_text(json.dumps(info, indent=2) + "\n")
@@ -170,7 +183,7 @@ def package_candidate(metadata, build, binary, repo, out, distro, image, commit)
                              if p.is_file()},
         }
         (root / "LICENSE-INVENTORY.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-        # The runner retains only these audit records, not a public binary artifact.
+        # The runner retains the verified candidate and audit records.
         shutil.copyfile(root / "LICENSE-INVENTORY.json", out / "license-inventory.json")
         shutil.copyfile(root / "BUILD-INFO.json", out / "build-info.json")
         with tarfile.open(archive, "w:gz") as tar:
@@ -187,11 +200,12 @@ def main():
     parser.add_argument("repo", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("distro")
+    parser.add_argument("arch", choices=("amd64", "arm64"))
     parser.add_argument("image")
     parser.add_argument("commit")
     args = parser.parse_args()
     result = package_candidate(json.loads(args.metadata.read_text()), args.build, args.binary,
-                               args.repo, args.out, args.distro, args.image, args.commit)
+                               args.repo, args.out, args.distro, args.arch, args.image, args.commit)
     print(result)
 
 

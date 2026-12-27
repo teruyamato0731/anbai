@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from release_package import copy_cargo_notices, copy_relative, copy_ros_notices, package_candidate, sha256
+from release_package import copy_cargo_notices, copy_relative, copy_ros_notices, package_candidate, sha256, validate_elf_architecture
 
 
 class PackageTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class PackageTests(unittest.TestCase):
             (crate / "nested").mkdir()
             (crate / "nested/NOTICE").write_text("nested notice")
             binary = root / "exe"
-            binary.write_bytes(b"binary fixture")
+            binary.write_bytes(b"\x7fELF\x02\x01\x01" + b"\0" * 11 + (62).to_bytes(2, "little") + b"fixture")
             ros = root / "test_interfaces"
             ros.mkdir()
             source = ros / "msg.rs"
@@ -64,7 +64,7 @@ class PackageTests(unittest.TestCase):
             out = root / "out"
             out.mkdir()
             with patch("release_package.ros_inventory", return_value=inventory):
-                archive = package_candidate(metadata, build, binary, repo, out, "jazzy",
+                archive = package_candidate(metadata, build, binary, repo, out, "jazzy", "amd64",
                                             "ros@example", "abc")
                 with tarfile.open(archive) as tar:
                     prefix = "anbai-0.1.0-ros-jazzy-linux-amd64/"
@@ -84,7 +84,34 @@ class PackageTests(unittest.TestCase):
                                          digest)
                 self.assertEqual((out / "archive.sha256").read_text().split()[0], sha256(archive))
                 with self.assertRaises(ValueError):
-                    package_candidate(metadata, build, binary, repo, out, "jazzy", "ros@example", "abc")
+                    package_candidate(metadata, build, binary, repo, out, "jazzy", "amd64", "ros@example", "abc")
+
+                arm_out = root / "arm-out"
+                arm_out.mkdir()
+                binary.write_bytes(b"\x7fELF\x02\x01\x01" + b"\0" * 11 + (183).to_bytes(2, "little") + b"fixture")
+                with self.assertRaisesRegex(ValueError, "architecture"):
+                    package_candidate(metadata, build, binary, repo, arm_out, "jazzy", "amd64", "ros@example", "abc")
+                arm_archive = package_candidate(metadata, build, binary, repo, arm_out, "jazzy", "arm64", "ros@example", "abc")
+                self.assertEqual(arm_archive.name, "anbai-0.1.0-ros-jazzy-linux-arm64.tar.gz")
+                with tarfile.open(arm_archive) as tar:
+                    prefix = "anbai-0.1.0-ros-jazzy-linux-arm64/"
+                    self.assertEqual(tar.extractfile(prefix + "anbai").read(), binary.read_bytes())
+                    info = json.loads(tar.extractfile(prefix + "BUILD-INFO.json").read())
+                    self.assertEqual(info["architecture"], "arm64")
+                    self.assertEqual(info["source_commit"], "abc")
+                    self.assertEqual(info["executable_sha256"], sha256(binary))
+
+    def test_native_elf_architectures(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "anbai"
+            for arch, machine, other in (("amd64", 62, "arm64"), ("arm64", 183, "amd64")):
+                binary.write_bytes(b"\x7fELF\x02\x01\x01" + b"\0" * 11 + machine.to_bytes(2, "little"))
+                validate_elf_architecture(binary, arch)
+                with self.assertRaisesRegex(ValueError, "architecture"):
+                    validate_elf_architecture(binary, other)
+            binary.write_bytes(b"not ELF")
+            with self.assertRaises(ValueError):
+                validate_elf_architecture(binary, "amd64")
 
     def test_missing_crate_license_fails(self):
         with tempfile.TemporaryDirectory() as temp:

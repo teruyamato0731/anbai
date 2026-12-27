@@ -1,6 +1,6 @@
 # Release packaging
 
-These scripts build and validate the Linux AMD64 binary for a matching ROS 2
+These scripts build and validate the Linux AMD64 or ARM64 binary for a matching ROS 2
 distribution. They do not publish a release. The Docker build environment is
 shared with ROS integration CI (`.github/ci/Dockerfile`). Supplemental
 license and notice texts live in [`licenses/`](licenses/README.md).
@@ -14,14 +14,14 @@ bash packaging/verify.sh "$out"
 ```
 
 For Lyrical use `lyrical ros:lyrical-ros-base-resolute` with a new empty output
-directory. Run on an AMD64 host for native verification. The output contains
+directory. Run on a native AMD64 or ARM64 host; the architecture is detected and verified. The output contains
 the archive, checksums, build information and the third-party inventory.
-The release-candidate workflow uploads only the audit records, not binaries.
+The release-candidate workflow builds both native architectures and uploads each verified candidate archive and audit records as a separate artifact. These candidates are not GitHub Release assets.
 
 
 ## Prepare a release
 
-On a native AMD64 Linux host with Docker, Git, Bash, Python 3.11+ and mise:
+On a native AMD64 or ARM64 Linux host with Docker, Git, Bash, Python 3.11+ and mise:
 
 ```sh
 git switch main
@@ -29,7 +29,7 @@ git pull --ff-only
 mise run release:prepare
 ```
 
-This builds and tests both archives using the existing scripts and records the
+This builds and tests both distro archives for the local host architecture using the existing scripts and records the
 exact commit and checksums. The output directory is
 `target/release-packages/v<VERSION>/`, where VERSION is read from Cargo.toml.
 An existing directory is not overwritten; if a preparation failed, inspect its
@@ -38,7 +38,7 @@ Review the release notes and the per-distribution logs before publication.
 
 ## Publish the verified archives
 
-For v0.1.0, after explicitly approving the release, create a **draft** GitHub
+The following is the historical AMD64-only v0.1.0 publishing example. For a future release, review all four distro/architecture candidates at the same commit instead. After explicitly approving a release, create a **draft** GitHub
 Release targeting the recorded commit. These commands require the GitHub CLI
 authenticated with release permissions. Only use them when the tag and the
 release do not already exist.
