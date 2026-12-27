@@ -15,7 +15,14 @@ printf '%s\n' "$result"
 digest=$(sed -nE 's/^.* digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' <<< "$result")
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 
-# OCI manifest config digest must equal the tested local image ID.
+# The classic image store uses the config digest as ID; the containerd
+# image store uses the manifest digest. Require a single image manifest
+# and exact identity in either representation (never accept an index).
 docker buildx imagetools inspect --raw "$image@$digest" |
-    jq -e --arg id "$tested_id" '.config.digest == $id'
+    jq -e --arg id "$tested_id" --arg digest "$digest" '
+        .schemaVersion == 2 and
+        (.config.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+        (.layers | type == "array" and length > 0) and
+        (.config.digest == $id or $digest == $id)
+    '
 printf '%s\n' "$digest" > "$output"
