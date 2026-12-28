@@ -49,7 +49,7 @@ and the selection moves to the first match at or after the current row, wrapping
 at the end. The query and match count appear above the table. Enter retains the
 query; `n` / `N` move to the next / previous match with wraparound. Escape while
 editing restores the previous query and selection. Backspace removes a character;
-Ctrl-U clears the query. Press `/`, Ctrl-U, then Enter to clear highlighting.
+Ctrl+U clears the query. Press `/`, Ctrl+U, then Enter to clear highlighting.
 The separate `d` differences-only view determines which rows can be found.
 Find survives a refresh and resets when changing the active file or node.
 While entering text, navigation and write shortcuts are disabled. Apply/Save

@@ -1029,7 +1029,14 @@ impl App {
                 Span::raw(" | q: quit"),
             ])
         } else if self.search.is_some() {
-            Line::styled("Enter: keep Esc: cancel", Style::default().fg(Color::Green))
+            let hint = if footer.width >= 61 {
+                "Enter: keep | Esc: cancel | Ctrl+U: clear | Backspace: delete"
+            } else if footer.width >= 37 {
+                "Enter: keep Esc: cancel Ctrl+U: clear"
+            } else {
+                "Enter:OK Esc:cancel Ctrl+U:clear"
+            };
+            Line::styled(hint, Style::default().fg(Color::Green))
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
         } else {
@@ -1125,7 +1132,7 @@ a        Apply: File -> Live\n\
 s        Save: File <- Live\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
-Enter    Keep find; Esc restores; Ctrl-U clears text\n\
+Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 Space    Select file / node\n\
@@ -2358,13 +2365,17 @@ mod tests {
         assert_eq!(buffer[(app.parameter_rows.x + 4, row)].fg, Color::Yellow);
         assert_eq!(buffer[(app.parameter_rows.x + 4, row + 2)].fg, Color::Reset);
 
-        assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap()
-                .contains("Enter: keep Esc: cancel")
-        );
+        for (width, hint) in [
+            (
+                80,
+                "Enter: keep | Esc: cancel | Ctrl+U: clear | Backspace: delete",
+            ),
+            (40, "Enter: keep Esc: cancel Ctrl+U: clear"),
+            (32, "Enter:OK Esc:cancel Ctrl+U:clear"),
+        ] {
+            let screen = display(&mut app, width, 24);
+            assert!(screen.lines().last().unwrap().contains(hint), "{screen}");
+        }
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         app.handle(key(KeyCode::Char('n')));
         assert_eq!(app.selected_name().as_deref(), Some("same.gain"));

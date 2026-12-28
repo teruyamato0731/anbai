@@ -139,7 +139,8 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             original = path.read_bytes()
             live = fetch()
             press(b"/gain")
-            wait_for(b"Enter: keep Esc: cancel", b"Find: /gain", b"* gain", b"file_extra", b"1 match")
+            wait_for(b"Enter: keep", b"Esc: cancel", b"Ctrl+U: clear", b"Backspace: delete",
+                     b"Find: /gain", b"* gain", b"file_extra", b"1 match")
             press(b"asreq123")
             wait_for(b"0 matches", b"file_extra")
             press(b"\x1b")
