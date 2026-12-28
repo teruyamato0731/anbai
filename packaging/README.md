@@ -21,49 +21,70 @@ The release-candidate workflow builds both native architectures and uploads each
 
 ## Prepare a release
 
-On a native AMD64 or ARM64 Linux host with Docker, Git, Bash, Python 3.11+ and mise:
+From clean, up-to-date main, run the release candidate workflow once for the
+source commit to release. This is deliberately on demand, rather than
+building four release archives on every push to main.
 
 ```sh
 git switch main
 git pull --ff-only
-mise run release:prepare
+gh workflow run release-check.yml --ref main
+gh run list --workflow release-check.yml --branch main --commit "$(git rev-parse HEAD)"
 ```
 
-This builds and tests both distro archives for the local host architecture using the existing scripts and records the
-exact commit and checksums. The output directory is
-`target/release-packages/v<VERSION>/`, where VERSION is read from Cargo.toml.
-An existing directory is not overwritten; if a preparation failed, inspect its
-logs and move that directory aside before retrying. No tag or release is made.
-Review the release notes and the per-distribution logs before publication.
+After the run completes successfully, use its run ID:
+
+```sh
+gh run watch RUN_ID --exit-status
+mise run release:prepare -- RUN_ID
+```
+
+The preparation requires Git, authenticated GitHub CLI, Python 3.11+, and mise.
+Docker, Rust, and a native ARM64 machine are not needed locally. The script
+accepts only a successful main push or workflow dispatch for the exact source
+commit, never pull-request artifacts. It downloads all four CI ZIPs and
+verifies their recorded SHA-256 digests, internal archive/build manifests,
+executable hashes and ELF architectures, and every packaged license notice.
+The four original tar.gz files remain byte-for-byte unchanged (no local rebuild).
+
+The output directory is `target/release-packages/v<VERSION>/`. It contains
+the four archives, SHA256SUMS, source-commit, release-notes.md, source-run.json,
+and per-artifact audit records. Review those records and the CI logs. An
+existing preparation is never overwritten. No tag or release is created.
+Artifacts expire after 14 days; run the workflow again if necessary.
+
+For local native development or diagnostic packaging, the previous script is
+still available as `bash packaging/prepare.sh` (Docker required; local host
+architecture only).
 
 ## Publish the verified archives
 
-The following is the historical AMD64-only v0.1.0 publishing example. For a future release, review all four distro/architecture candidates at the same commit instead. After explicitly approving a release, create a **draft** GitHub
-Release targeting the recorded commit. These commands require the GitHub CLI
-authenticated with release permissions. Only use them when the tag and the
-release do not already exist.
+After explicitly approving a release, create a **draft** GitHub Release
+targeting the recorded source commit. These commands require the GitHub CLI
+authenticated with release permissions. Only use them for a new version
+when the tag and release do not already exist; replace VERSION with the
+prepared stable version.
 
 ```sh
-out=target/release-packages/v0.1.0
+out=target/release-packages/vVERSION
 commit=$(cat "$out/source-commit")
-# Check that this prints no matching tag before creating a draft.
-git ls-remote --tags origin refs/tags/v0.1.0
+tag=$(basename "$out")
+existing=$(git ls-remote --tags origin "refs/tags/$tag") &&
+test -z "$existing" &&
 (cd "$out" && sha256sum -c SHA256SUMS) &&
-gh release create v0.1.0 --target "$commit" --draft \
-  --title v0.1.0 --notes-file "$out/release-notes.md" \
-  "$out/anbai-0.1.0-ros-jazzy-linux-amd64.tar.gz" \
-  "$out/anbai-0.1.0-ros-lyrical-linux-amd64.tar.gz" \
-  "$out/SHA256SUMS"
+gh release create "$tag" --target "$commit" --draft \
+  --title "$tag" --notes-file "$out/release-notes.md" \
+  "$out"/*.tar.gz "$out/SHA256SUMS"
 ```
 
-Review the draft in GitHub, including the target commit, notes and all three
+Review the draft in GitHub, including the target commit, notes and all five
 assets; publish it only after that review. Download the published assets into
 a new directory and compare the checksum file to the locally prepared one:
 
 ```sh
 download=$(mktemp -d)
-gh release download v0.1.0 --dir "$download" \
-  --pattern 'anbai-*-linux-amd64.tar.gz' --pattern SHA256SUMS
+gh release download "$tag" --dir "$download" \
+  --pattern 'anbai-*-linux-*.tar.gz' --pattern SHA256SUMS
 cmp "$out/SHA256SUMS" "$download/SHA256SUMS" &&
   (cd "$download" && sha256sum -c SHA256SUMS)
 ```
