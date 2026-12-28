@@ -97,6 +97,7 @@ impl PanelScroll {
 
 const FILE_COLOR: Color = Color::LightBlue;
 const LIVE_COLOR: Color = Color::Magenta;
+const FIND_COLOR: Color = Color::LightCyan;
 
 fn status_marker(status: Status) -> (&'static str, Style) {
     let (symbol, color) = match status {
@@ -257,6 +258,7 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
     }
     items.extend([
         (filter, Style::default()),
+        (if wide { "/: find n/N" } else { "/" }, Style::default()),
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
@@ -272,11 +274,22 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
                 ("s: save", direction_style(Direction::Save)),
                 ("1/2/3", Style::default()),
                 ("Tab", Style::default()),
+                ("/", Style::default()),
                 ("q", Style::default()),
                 ("?", Style::default()),
             ];
         } else {
-            items.truncate(6);
+            items = vec![
+                ("a: apply", direction_style(Direction::Apply)),
+                ("s: save", direction_style(Direction::Save)),
+                (filter, Style::default()),
+                ("/", Style::default()),
+                ("q", Style::default()),
+                ("?", Style::default()),
+            ];
+            if width >= 36 {
+                items.insert(4, ("r", Style::default()));
+            }
         }
     }
     let mut spans = Vec::new();
@@ -293,6 +306,25 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
         used += prefix.len() + label.len();
     }
     Line::from(spans)
+}
+
+// Keep the end of the editable find query visible on narrow terminals.
+fn query_suffix(query: &str, width: u16) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let escaped = query.escape_debug().to_string();
+    if Line::raw(escaped.as_str()).width() <= usize::from(width) {
+        return escaped;
+    }
+    let mut start = escaped.len();
+    for (index, _) in escaped.char_indices().rev() {
+        if Line::raw(&escaped[index..]).width() + 1 > usize::from(width) {
+            break;
+        }
+        start = index;
+    }
+    format!("…{}", &escaped[start..])
 }
 
 fn preview_text(description: &str) -> Text<'_> {
@@ -325,9 +357,16 @@ fn preview_text(description: &str) -> Text<'_> {
     )
 }
 
+struct Search {
+    previous_query: String,
+    previous_selection: Option<String>,
+}
+
 struct App {
     rows: Vec<ComparisonRow>,
     differences_only: bool,
+    query: String,
+    search: Option<Search>,
     selection: TableState,
     has_snapshot: bool,
     busy: Option<Job>,
@@ -347,6 +386,8 @@ impl App {
         Self {
             rows: Vec::new(),
             differences_only: false,
+            query: String::new(),
+            search: None,
             selection: TableState::default(),
             has_snapshot: false,
             busy: None,
@@ -362,11 +403,98 @@ impl App {
         }
     }
 
-    fn entries(&self) -> Vec<&ComparisonRow> {
+    fn visible_entries(&self) -> impl Iterator<Item = (usize, &ComparisonRow)> {
         self.rows
             .iter()
-            .filter(|row| !self.differences_only || row.status != Status::Same)
+            .enumerate()
+            .filter(|(_, row)| !self.differences_only || row.status != Status::Same)
+    }
+
+    fn entries(&self) -> Vec<&ComparisonRow> {
+        self.visible_entries().map(|(_, row)| row).collect()
+    }
+
+    fn matching_indices(&self) -> Vec<usize> {
+        if self.query.is_empty() {
+            return Vec::new();
+        }
+        let query = self.query.to_lowercase();
+        self.entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| row.name.to_lowercase().contains(&query).then_some(index))
             .collect()
+    }
+
+    // Search moves the cursor only. Explicit difference filtering is independent.
+    fn jump_match(&mut self, forward: bool, include_current: bool) {
+        let matches = self.matching_indices();
+        let current = self.selection.selected();
+        let target = if forward {
+            matches
+                .iter()
+                .copied()
+                .find(|&index| {
+                    current.is_none_or(|current| {
+                        index > current || (include_current && index == current)
+                    })
+                })
+                .or_else(|| matches.first().copied())
+        } else {
+            matches
+                .iter()
+                .rev()
+                .copied()
+                .find(|&index| current.is_none_or(|current| index < current))
+                .or_else(|| matches.last().copied())
+        };
+        if let Some(target) = target {
+            self.selection.select(Some(target));
+        }
+    }
+
+    fn begin_search(&mut self) {
+        self.search = Some(Search {
+            previous_query: self.query.clone(),
+            previous_selection: self.selected_name(),
+        });
+    }
+
+    fn handle_search(&mut self, key: KeyEvent) -> Action {
+        let normal = key.modifiers == KeyModifiers::NONE;
+        let press = key.kind == KeyEventKind::Press;
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Action::Quit;
+            }
+            KeyCode::Esc if normal && press => {
+                if let Some(search) = self.search.take() {
+                    self.query = search.previous_query;
+                    self.select_name(search.previous_selection);
+                }
+                return Action::None;
+            }
+            KeyCode::Enter if normal && press => {
+                self.search = None;
+                return Action::None;
+            }
+            KeyCode::Backspace if normal => {
+                self.query.pop();
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.query.clear();
+            }
+            KeyCode::Char(ch)
+                if !ch.is_control()
+                    && (normal || key.modifiers == KeyModifiers::SHIFT)
+                    && self.query.chars().count() < 128 =>
+            {
+                self.query.push(ch);
+            }
+            _ => return Action::None,
+        }
+        self.jump_match(true, true);
+        Action::None
     }
 
     fn selected_name(&self) -> Option<String> {
@@ -503,6 +631,9 @@ impl App {
             // Never claim to cancel it or start another action.
             return Action::None;
         }
+        if self.search.is_some() {
+            return self.handle_search(key);
+        }
         if quit_key(key) {
             return Action::Quit;
         }
@@ -571,14 +702,11 @@ impl App {
             && !self.must_refresh
             && self.error.is_none()
         {
-            if let Some(row) = self.selection.selected().and_then(|index| {
-                self.rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| !self.differences_only || row.status != Status::Same)
-                    .nth(index)
-                    .map(|(row, _)| row)
-            }) {
+            if let Some(row) = self
+                .selection
+                .selected()
+                .and_then(|index| self.visible_entries().nth(index).map(|(row, _)| row))
+            {
                 self.panel = Some(ReadOnlyPanel::Detail {
                     row,
                     scroll: PanelScroll::default(),
@@ -596,6 +724,23 @@ impl App {
                 .selection
                 .select((count > 0).then_some(index.saturating_sub(1))),
             KeyCode::Char('d') if key.kind == KeyEventKind::Press => self.toggle_filter(),
+            KeyCode::Char('/')
+                if key.kind == KeyEventKind::Press
+                    && self.has_snapshot
+                    && !self.must_refresh
+                    && self.error.is_none() =>
+            {
+                self.begin_search();
+            }
+            KeyCode::Char('n') | KeyCode::Char('N')
+                if (key.modifiers == KeyModifiers::NONE
+                    || key.modifiers == KeyModifiers::SHIFT)
+                    && self.has_snapshot
+                    && !self.must_refresh
+                    && self.error.is_none() =>
+            {
+                self.jump_match(key.code == KeyCode::Char('n'), false);
+            }
             KeyCode::Char('r') if key.kind == KeyEventKind::Press && self.busy.is_none() => {
                 return Action::Refresh;
             }
@@ -710,13 +855,22 @@ impl App {
             );
         }
         let entries = self.entries();
+        let matches = self.matching_indices();
         let rows: Vec<_> = entries
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(index, entry)| {
                 let (symbol, style) = status_marker(entry.status);
+                let name_style = if matches.binary_search(&index).is_ok() {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
                 Row::new([
                     Cell::from(symbol).style(style),
-                    Cell::from(entry.name.escape_debug().to_string()),
+                    Cell::from(entry.name.escape_debug().to_string()).style(name_style),
                     Cell::from(if narrow {
                         compact_types(entry)
                     } else {
@@ -758,7 +912,7 @@ impl App {
             Cell::from(headers[4]).style(Style::default().fg(LIVE_COLOR)),
         ])
         .style(Style::default().add_modifier(Modifier::BOLD));
-        let mut table = Table::new(rows, widths)
+        let table = Table::new(rows, widths)
             .header(header)
             .row_highlight_style(if self.parameter_focus {
                 Style::default()
@@ -799,7 +953,58 @@ impl App {
                     Style::default()
                 });
             rows_area = block.inner(table_area);
-            table = table.block(block);
+            frame.render_widget(block, table_area);
+        }
+        if (self.search.is_some() || !self.query.is_empty()) && rows_area.height >= 2 {
+            let [find_area, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(rows_area);
+            let prefix = "Find: /";
+            let suffix = if self.query.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " | {} {}",
+                    matches.len(),
+                    if matches.len() == 1 {
+                        "match"
+                    } else {
+                        "matches"
+                    }
+                )
+            };
+            let editing = self.search.is_some();
+            let available = find_area.width.saturating_sub(
+                (prefix.len() + suffix.len()) as u16 + u16::from(editing && suffix.is_empty()),
+            );
+            let query = query_suffix(&self.query, available);
+            let cursor_offset = prefix.len() + Line::raw(query.as_str()).width();
+            let accent = Style::default().fg(FIND_COLOR);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        prefix,
+                        if editing {
+                            accent.add_modifier(Modifier::BOLD)
+                        } else {
+                            accent
+                        },
+                    ),
+                    Span::raw(query),
+                    Span::styled(
+                        suffix,
+                        Style::default().fg(if matches.is_empty() && !self.query.is_empty() {
+                            Color::Yellow
+                        } else {
+                            FIND_COLOR
+                        }),
+                    ),
+                ])),
+                find_area,
+            );
+            if editing && cursor_offset < usize::from(find_area.width) {
+                frame.set_cursor_position((find_area.x + cursor_offset as u16, find_area.y));
+            }
+            rows_area = rest;
         }
         // Account for the header and the table's viewport; mouse clicks may
         // select rows but never confirm a write.
@@ -809,17 +1014,17 @@ impl App {
             rows_area.width,
             rows_area.height.saturating_sub(1),
         );
-        frame.render_stateful_widget(table, table_area, &mut self.selection);
-        if self.has_snapshot && self.entries().is_empty() && table_area.height >= 4 {
+        frame.render_stateful_widget(table, rows_area, &mut self.selection);
+        if self.has_snapshot && self.entries().is_empty() && rows_area.height >= 2 {
             let message = if self.differences_only {
                 "No differences"
             } else {
                 "No parameters"
             };
             let message_area = ratatui::layout::Rect::new(
-                table_area.x + 2,
-                table_area.y + if bordered { 2 } else { 1 },
-                table_area.width.saturating_sub(4),
+                rows_area.x + if bordered { 1 } else { 2 },
+                rows_area.y + 1,
+                rows_area.width.saturating_sub(2),
                 1,
             );
             frame.render_widget(Paragraph::new(message), message_area);
@@ -838,6 +1043,15 @@ impl App {
                 Span::styled(label, Style::default().fg(Color::Yellow)),
                 Span::raw(" | q: quit"),
             ])
+        } else if self.search.is_some() {
+            let hint = if footer.width >= 61 {
+                "Enter: keep | Esc: cancel | Ctrl+U: clear | Backspace: delete"
+            } else if footer.width >= 37 {
+                "Enter: keep Esc: cancel Ctrl+U: clear"
+            } else {
+                "Enter:OK Esc:cancel Ctrl+U:clear"
+            };
+            Line::styled(hint, Style::default().fg(FIND_COLOR))
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
         } else {
@@ -851,7 +1065,17 @@ impl App {
         self.can_confirm = false;
         self.parameter_rows = Rect::default();
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-            frame.render_widget(Paragraph::new("terminal too small\nResize; confirmation disabled\nq: quit (except during write)"), area);
+            let hint = if self.search.is_some() {
+                "Esc: cancel find | Ctrl-C: quit"
+            } else {
+                "q: quit (except during write)"
+            };
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "terminal too small\nResize; confirmation disabled\n{hint}"
+                )),
+                area,
+            );
             return;
         }
         // Only a confirmed write hides the comparison until a fresh snapshot
@@ -922,6 +1146,8 @@ const HELP_TEXT: &str = "\
 a        Apply: File -> Live\n\
 s        Save: File <- Live\n\
 d        Toggle differences\n\
+/        Find parameter names; n/N next/previous\n\
+Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
 r        Refresh\n\
 j/k, ↑↓  Select or scroll\n\
 Space    Select file / node\n\
@@ -1646,7 +1872,7 @@ impl Workspace {
     // A mouse event only changes focus/cursor or scrolls a modal. A file or
     // node becomes active with Space/Enter, and writes still need keyboard confirmation.
     fn handle_mouse(&mut self, app: &mut App, mouse: MouseEvent) {
-        if app.busy.is_some() || mouse.modifiers != KeyModifiers::NONE {
+        if app.busy.is_some() || app.search.is_some() || mouse.modifiers != KeyModifiers::NONE {
             return;
         }
         let scroll_down = match mouse.kind {
@@ -1812,6 +2038,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                         if app.busy.is_none()
                             && app.preview.is_none()
                             && app.panel.is_none()
+                            && app.search.is_none()
                             && !quit_key(key)
                         {
                             let press = key.kind == KeyEventKind::Press;
@@ -2114,6 +2341,128 @@ mod tests {
         assert!(app.state_label().contains("failed\\ncontrol"));
         assert_eq!(app.selected_name().as_deref(), Some("b"));
         assert!(app.handle(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) == Action::Quit);
+    }
+
+    #[test]
+    fn find_keeps_all_rows_and_moves_between_matches() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.finish_refresh(Ok(vec![
+            entry("same.gain", Status::Same),
+            entry("motor.Gain", Status::Different),
+            entry("robot.speed", Status::Different),
+            entry("日本語", Status::Different),
+        ]));
+        app.handle(key(KeyCode::Down));
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Char('/')));
+        for ch in "gain".chars() {
+            assert!(app.handle(key(KeyCode::Char(ch))) == Action::None);
+        }
+        assert_eq!(app.entries().len(), 4);
+        assert_eq!(app.matching_indices(), vec![0, 1]);
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        let screen = display(&mut app, 80, 24);
+        assert!(
+            screen
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains("Find: /gain | 2 matches")
+        );
+        assert!(screen.contains("robot.speed"));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, "/robot/controller", Path::new("robot.yaml")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = app.parameter_rows.y;
+        assert_eq!(buffer[(app.parameter_rows.x + 4, row)].fg, Color::Yellow);
+        assert_eq!(buffer[(app.parameter_rows.x + 4, row + 2)].fg, Color::Reset);
+        assert_eq!(buffer[(app.parameter_rows.x, 1)].fg, FIND_COLOR);
+        assert!(
+            buffer[(app.parameter_rows.x, 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buffer[(0, 23)].fg, FIND_COLOR);
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (app.parameter_rows.x + 11, 1));
+
+        for (width, hint) in [
+            (
+                80,
+                "Enter: keep | Esc: cancel | Ctrl+U: clear | Backspace: delete",
+            ),
+            (40, "Enter: keep Esc: cancel Ctrl+U: clear"),
+            (32, "Enter:OK Esc:cancel Ctrl+U:clear"),
+        ] {
+            let screen = display(&mut app, width, 24);
+            assert!(screen.lines().last().unwrap().contains(hint), "{screen}");
+        }
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        terminal
+            .draw(|frame| app.render(frame, "/robot/controller", Path::new("robot.yaml")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(
+            !buffer[(app.parameter_rows.x, 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_ne!(buffer[(0, 23)].fg, FIND_COLOR);
+        app.handle(key(KeyCode::Char('n')));
+        assert_eq!(app.selected_name().as_deref(), Some("same.gain"));
+        app.handle(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Down));
+        assert_eq!(app.selected_name().as_deref(), Some("robot.speed"));
+        app.handle(key(KeyCode::Char('n')));
+        assert_eq!(app.selected_name().as_deref(), Some("same.gain"));
+        app.handle(key(KeyCode::Char('n')));
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.toggle_filter();
+        assert_eq!(app.entries().len(), 3);
+        assert_eq!(app.matching_indices(), vec![0]);
+        app.handle(key(KeyCode::Char('n')));
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Enter));
+        assert!(matches!(
+            app.panel,
+            Some(ReadOnlyPanel::Detail { row: 1, .. })
+        ));
+        app.handle(key(KeyCode::Esc));
+        app.handle(key(KeyCode::Char('/')));
+        for ch in "asreq123".chars() {
+            assert!(app.handle(key(KeyCode::Char(ch))) == Action::None);
+        }
+        assert_eq!(app.entries().len(), 3);
+        assert!(app.matching_indices().is_empty());
+        assert!(display(&mut app, 80, 24).contains("0 matches"));
+        app.handle(key(KeyCode::Esc));
+        assert_eq!(app.query, "gain");
+        assert_eq!(app.selected_name().as_deref(), Some("motor.Gain"));
+        app.handle(key(KeyCode::Char('/')));
+        app.handle(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for ch in "日本語".chars() {
+            app.handle(key(KeyCode::Char(ch)));
+        }
+        app.handle(key(KeyCode::Backspace));
+        app.handle(key(KeyCode::Enter));
+        assert_eq!(app.query, "日本");
+        assert_eq!(app.selected_name().as_deref(), Some("日本語"));
+        let compact = display(&mut app, 32, 5);
+        assert!(
+            compact.contains("Find: /日 本 ") && compact.contains("1 match"),
+            "{compact}"
+        );
+        app.finish_refresh(Ok(vec![entry("日本語", Status::Different)]));
+        assert_eq!(app.selected_name().as_deref(), Some("日本語"));
+        assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
+        assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
+        assert_eq!(query_suffix("abcdef", 4), "…def");
+        assert_eq!(query_suffix("日本語", 3), "…語");
+        assert_eq!(query_suffix("abc", 0), "");
     }
 
     #[test]

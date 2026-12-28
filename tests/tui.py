@@ -116,7 +116,11 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             press(b"\r")
             wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
-        wait_for(b"Keyboard help", b"Apply: File -> Live", b"Parameter details", b"Live only")
+        wait_for(b"Keyboard help", b"Apply: File -> Live", b"Find parameter names", b"Parameter details")
+        # Search adds two help lines; the last status markers now need scrolling
+        # on a 24-row terminal. Assert the actual visible scroll result.
+        press(b"jj")
+        wait_for(b"Keyboard help", b"Live only")
         press(b"asre\t\r")
         wait_for(b"Keyboard help", b"Live only")
         press(b"?")
@@ -133,6 +137,23 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             assert fetch_before == fetch()
         if refresh:
             original = path.read_bytes()
+            live = fetch()
+            press(b"/gain")
+            wait_for(b"Enter: keep", b"Esc: cancel", b"Ctrl+U: clear", b"Backspace: delete",
+                     b"Find: /gain", b"* gain", b"file_extra", b"1 match")
+            press(b"asreq123")
+            wait_for(b"0 matches", b"file_extra")
+            press(b"\x1b")
+            wait_for(b"All parameters", b"file_extra", b"a: apply")
+            press(b"/GAIN\r")
+            wait_for(b"Find: /GAIN", b"* gain", b"file_extra")
+            press(b"nN\r")
+            wait_for(b"Parameter details", b"gain")
+            press(b"\x1b")
+            wait_for(b"Find: /GAIN", b"* gain", b"file_extra")
+            press(b"/\x15\r")
+            wait_for(b"All parameters", b"file_extra", b"a: apply")
+            assert path.read_bytes() == original and fetch() == live
             modified = original.replace(b"gain: 1.0", b"gain: 3.5")
             path.write_bytes(modified)
             press(b"r")
