@@ -21,6 +21,7 @@ It requires an interactive terminal. The first read starts automatically.
 | Up / Down or `k` / `j` | Move the cursor or scroll |
 | Space / Enter | Select the highlighted file or node |
 | Enter (parameters) | Inspect the highlighted parameter |
+| v (details) | Toggle stacked / side-by-side layout |
 | `d` | Toggle differences only |
 | `/` | Find parameter names |
 | `n` / `N` | Next / previous match |
@@ -64,10 +65,11 @@ still prepares **all** file parameters, independently of the find query.
 | `↓` | Live only |
 
 Parameter details show the name, status, both types and values, distinguishing
-absent and not-set values. Open with Enter. On wide terminals the file and
-live values appear side by side with their headings visible while scrolling;
-narrow or short terminals keep the stacked view. Scroll with arrows or j/k,
-and close with Enter or Esc. Very large names or values are marked as truncated
+absent and not-set values. Open with Enter. On wide terminals, arrays and long
+strings default to side-by-side comparison with headings visible while scrolling;
+short scalars default to stacked values. Press `v` to switch the layout while
+the detail panel is open. Narrow or short terminals keep the stacked view.
+Scroll with arrows or j/k and close with Enter or Esc. Very large names or values are marked as truncated
 beyond 32 KiB per item. The detail view cannot initiate writes or refresh, but
 can open the external editor. Press `?` for the read-only keyboard guide;
 scroll with arrows or j/k and close with `?` or Esc.

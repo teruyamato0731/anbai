@@ -62,7 +62,11 @@ struct Preview {
 
 enum ReadOnlyPanel {
     Help(PanelScroll),
-    Detail { row: usize, scroll: PanelScroll },
+    Detail {
+        row: usize,
+        scroll: PanelScroll,
+        prefer_columns: bool,
+    },
 }
 
 impl ReadOnlyPanel {
@@ -684,6 +688,20 @@ impl App {
                 self.panel = None;
             } else {
                 match key.code {
+                    KeyCode::Char('v')
+                        if key.kind == KeyEventKind::Press
+                            && key.modifiers == KeyModifiers::NONE =>
+                    {
+                        if let ReadOnlyPanel::Detail {
+                            prefer_columns,
+                            scroll,
+                            ..
+                        } = panel
+                        {
+                            *prefer_columns = !*prefer_columns;
+                            *scroll = PanelScroll::default();
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => panel.scroll_mut().down(),
                     KeyCode::Up | KeyCode::Char('k') => panel.scroll_mut().up(),
                     _ => {}
@@ -710,6 +728,7 @@ impl App {
                 self.panel = Some(ReadOnlyPanel::Detail {
                     row,
                     scroll: PanelScroll::default(),
+                    prefer_columns: detail_prefers_columns(&self.rows[row]),
                 });
             }
             return Action::None;
@@ -1132,9 +1151,11 @@ impl App {
         if let Some(panel) = &mut self.panel {
             match panel {
                 ReadOnlyPanel::Help(scroll) => render_help(frame, scroll),
-                ReadOnlyPanel::Detail { row, scroll } => {
-                    render_detail(frame, &self.rows[*row], scroll);
-                }
+                ReadOnlyPanel::Detail {
+                    row,
+                    scroll,
+                    prefer_columns,
+                } => render_detail(frame, &self.rows[*row], *prefer_columns, scroll),
             }
             return;
         }
@@ -1156,6 +1177,7 @@ Mouse    Click row, wheel to scroll\n\
 1/2/3    Files / Nodes / Parameters\n\
 Tab      Cycle panels\n\
 e        Edit YAML / jump to parameter from details\n\
+v        Toggle detail layout\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
 Enter/y  Confirm\n\
@@ -1234,15 +1256,36 @@ fn detail_text(row: &ComparisonRow) -> Text<'static> {
     Text::from(lines)
 }
 
-fn render_detail(frame: &mut Frame, row: &ComparisonRow, scroll: &mut PanelScroll) {
-    let controls = if frame.area().width < 40 {
+fn detail_prefers_columns(row: &ComparisonRow) -> bool {
+    [row.file.as_ref(), row.live.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|field| {
+            field.kind.ends_with("_array")
+                || (field.kind == "string" && detail_value(&field.value).width() > 36)
+        })
+}
+
+fn render_detail(
+    frame: &mut Frame,
+    row: &ComparisonRow,
+    prefer_columns: bool,
+    scroll: &mut PanelScroll,
+) {
+    let area = frame.area();
+    let name = detail_value(&row.name.escape_debug().to_string());
+    let columns_available =
+        area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
+    let controls = if columns_available && prefer_columns {
+        "v: stack | e: edit YAML | Enter/Esc: close | j/k: scroll"
+    } else if columns_available {
+        "v: side by side | e: edit YAML | Enter/Esc: close | j/k: scroll"
+    } else if area.width < 40 {
         "e:edit Esc:close j/k:scroll"
     } else {
         "e: edit YAML | Enter/Esc: close | j/k: scroll"
     };
-    let area = frame.area();
-    let name = detail_value(&row.name.escape_debug().to_string());
-    if area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width) {
+    if columns_available && prefer_columns {
         render_detail_columns(frame, row, name, controls, scroll);
     } else {
         render_read_only_panel(
@@ -2708,6 +2751,55 @@ mod tests {
         app.handle(key(KeyCode::Esc));
         assert!(app.panel.is_none());
         assert_eq!(app.selected_name().as_deref(), Some("long.array"));
+    }
+
+    #[test]
+    fn scalar_details_default_to_stacked_and_allow_layout_toggle() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (kind, first, second) in [
+            ("double", "1.0", "1.25"),
+            ("integer", "1", "2"),
+            ("bool", "true", "false"),
+            ("string", "\"a\"", "\"b\""),
+        ] {
+            let mut row = entry("short.value", Status::Different);
+            row.file = Some(Field {
+                kind,
+                value: first.into(),
+            });
+            row.live = Some(Field {
+                kind,
+                value: second.into(),
+            });
+            app.finish_refresh(Ok(vec![row]));
+            app.handle(key(KeyCode::Enter));
+            let stacked = display(&mut app, 100, 24);
+            assert!(stacked.contains("v: side by side"));
+            let has_columns = |text: &str| {
+                text.lines()
+                    .any(|line| line.contains("File YAML") && line.contains("Live ROS"))
+            };
+            assert!(!has_columns(&stacked));
+            assert!(app.handle(key(KeyCode::Char('v'))) == Action::None);
+            assert!(has_columns(&display(&mut app, 100, 24)));
+            assert!(!has_columns(&display(&mut app, 40, 10)));
+            assert!(has_columns(&display(&mut app, 100, 24)));
+            app.handle(key(KeyCode::Char('v')));
+            assert_eq!(stacked, display(&mut app, 100, 24));
+            app.handle(key(KeyCode::Esc));
+            assert!(app.panel.is_none());
+        }
+    }
+
+    #[test]
+    fn long_string_prefers_columns() {
+        let mut row = entry("long.string", Status::LiveOnly);
+        row.live = Some(Field {
+            kind: "string",
+            value: "abc".repeat(20),
+        });
+        assert!(detail_prefers_columns(&row));
     }
 
     #[test]
