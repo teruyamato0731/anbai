@@ -64,8 +64,10 @@ still prepares **all** file parameters, independently of the find query.
 | `↓` | Live only |
 
 Parameter details show the name, status, both types and values, distinguishing
-absent and not-set values. Open with Enter, scroll with arrows or j/k, and
-close with Enter or Esc. Very large names or values are marked as truncated
+absent and not-set values. Open with Enter. On wide terminals the file and
+live values appear side by side with their headings visible while scrolling;
+narrow or short terminals keep the stacked view. Scroll with arrows or j/k,
+and close with Enter or Esc. Very large names or values are marked as truncated
 beyond 32 KiB per item. The detail view cannot initiate writes or refresh, but
 can open the external editor. Press `?` for the read-only keyboard guide;
 scroll with arrows or j/k and close with `?` or Esc.

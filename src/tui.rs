@@ -1194,18 +1194,22 @@ fn detail_value(value: &str) -> Line<'static> {
     Line::from(spans)
 }
 
-fn detail_field(label: &'static str, color: Color, field: Option<&Field>) -> Vec<Line<'static>> {
+fn detail_field(
+    label: &'static str,
+    color: Color,
+    field: Option<&Field>,
+) -> (Line<'static>, Option<Line<'static>>) {
     let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     match field {
-        Some(field) => vec![
+        Some(field) => (
             Line::styled(format!("{label} ({})", field.kind), style),
-            if field.kind == "not_set" {
+            Some(if field.kind == "not_set" {
                 Line::raw("(not set)")
             } else {
                 detail_value(&field.value)
-            },
-        ],
-        None => vec![Line::styled(format!("{label} (absent)"), style)],
+            }),
+        ),
+        None => (Line::styled(format!("{label} (absent)"), style), None),
     }
 }
 
@@ -1220,9 +1224,13 @@ fn detail_text(row: &ComparisonRow) -> Text<'static> {
         ),
         Line::default(),
     ];
-    lines.extend(detail_field("File YAML", FILE_COLOR, row.file.as_ref()));
+    let (file_heading, file) = detail_field("File YAML", FILE_COLOR, row.file.as_ref());
+    let (live_heading, live) = detail_field("Live ROS", LIVE_COLOR, row.live.as_ref());
+    lines.push(file_heading);
+    lines.extend(file);
     lines.push(Line::default());
-    lines.extend(detail_field("Live ROS", LIVE_COLOR, row.live.as_ref()));
+    lines.push(live_heading);
+    lines.extend(live);
     Text::from(lines)
 }
 
@@ -1232,13 +1240,79 @@ fn render_detail(frame: &mut Frame, row: &ComparisonRow, scroll: &mut PanelScrol
     } else {
         "e: edit YAML | Enter/Esc: close | j/k: scroll"
     };
-    render_read_only_panel(
-        frame,
-        "Parameter details",
-        detail_text(row),
-        controls,
-        scroll,
+    let area = frame.area();
+    let name = detail_value(&row.name.escape_debug().to_string());
+    if area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width) {
+        render_detail_columns(frame, row, name, controls, scroll);
+    } else {
+        render_read_only_panel(
+            frame,
+            "Parameter details",
+            detail_text(row),
+            controls,
+            scroll,
+        );
+    }
+}
+
+fn render_detail_columns(
+    frame: &mut Frame,
+    row: &ComparisonRow,
+    name: Line<'static>,
+    controls: &'static str,
+    scroll: &mut PanelScroll,
+) {
+    let [heading, name_area, status_area, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    let (marker, style) = status_marker(row.status);
+    frame.render_widget(
+        Paragraph::new("Parameter details").style(
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        heading,
     );
+    frame.render_widget(Paragraph::new(name), name_area);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            format!("{marker} {}", row.status.label().replace('_', " ")),
+            style,
+        )),
+        status_area,
+    );
+
+    let [file_area, live_area] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(body);
+    let column = |label, color, field, area| {
+        let (heading, value) = detail_field(label, color, field);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title_top(padded_title(heading));
+        let inner = block.inner(area);
+        let value = Paragraph::new(value.unwrap_or_default()).wrap(Wrap { trim: false });
+        let total = value.line_count(inner.width);
+        (block, inner, value, total)
+    };
+    let (file_block, file_inner, file, file_total) =
+        column("File YAML", FILE_COLOR, row.file.as_ref(), file_area);
+    let (live_block, live_inner, live, live_total) =
+        column("Live ROS", LIVE_COLOR, row.live.as_ref(), live_area);
+    // Both values move through the same wrapped-line offset. Keep the
+    // headings visible and permit reaching the longer value's end.
+    let total = file_total.max(live_total);
+    scroll.fit(total, file_inner.height);
+    frame.render_widget(file_block, file_area);
+    frame.render_widget(live_block, live_area);
+    frame.render_widget(file.scroll((scroll.offset, 0)), file_inner);
+    frame.render_widget(live.scroll((scroll.offset, 0)), live_inner);
+    render_read_only_footer(frame, footer, controls, scroll, total, file_inner.height);
 }
 
 fn render_read_only_panel(
@@ -1266,9 +1340,20 @@ fn render_read_only_panel(
     let total = message.line_count(body.width);
     scroll.fit(total, body.height);
     frame.render_widget(message.scroll((scroll.offset, 0)), body);
+    render_read_only_footer(frame, footer, controls, scroll, total, body.height);
+}
+
+fn render_read_only_footer(
+    frame: &mut Frame,
+    footer: Rect,
+    controls: &'static str,
+    scroll: &PanelScroll,
+    total: usize,
+    height: u16,
+) {
     let position = format!(
         "{}/{total}",
-        (usize::from(scroll.offset) + usize::from(body.height)).min(total)
+        (usize::from(scroll.offset) + usize::from(height)).min(total)
     );
     let [controls_area, indicator] = Layout::horizontal([
         Constraint::Min(1),
@@ -2563,6 +2648,66 @@ mod tests {
         assert!(app.panel.is_none());
         assert!(app.differences_only);
         assert_eq!(app.selected_name().as_deref(), Some("long.parameter.name"));
+    }
+
+    #[test]
+    fn wide_parameter_details_compare_values_and_scroll_to_longer_end() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut row = entry("long.array", Status::Different);
+        row.file = Some(Field {
+            kind: "integer_array",
+            value: format!("[{}111111]", "12, ".repeat(80)),
+        });
+        row.live = Some(Field {
+            kind: "integer_array",
+            value: format!("[{}222222]", "34, ".repeat(180)),
+        });
+        app.finish_refresh(Ok(vec![row]));
+        app.handle(key(KeyCode::Enter));
+        let initial = display(&mut app, 100, 12);
+        let heading = initial
+            .lines()
+            .find(|line| line.contains("File YAML"))
+            .unwrap();
+        assert!(heading.contains("Live ROS (integer_array)"), "{initial}");
+        assert!(initial.contains("long.array") && initial.contains("* different"));
+        assert!(
+            initial
+                .lines()
+                .any(|line| line.contains("[12,") && line.contains("[34,"))
+        );
+        assert!(!initial.contains("222222"));
+        for _ in 0..100 {
+            app.handle(key(KeyCode::Down));
+        }
+        let end = display(&mut app, 100, 12);
+        assert!(end.contains("222222"), "{end}");
+        assert!(end.contains("File YAML") && end.contains("Live ROS"));
+        assert!(end.contains("long.array"));
+        for _ in 0..100 {
+            app.handle(key(KeyCode::Up));
+        }
+        let start = display(&mut app, 100, 12);
+        assert_eq!(initial, start);
+        // At compact widths and heights, the existing stacked detail layout
+        // keeps long values accessible instead of squeezing them into columns.
+        let compact = display(&mut app, 40, 10);
+        assert!(
+            !compact
+                .lines()
+                .any(|line| line.contains("File YAML") && line.contains("Live ROS"))
+        );
+        for _ in 0..300 {
+            app.handle(key(KeyCode::Down));
+        }
+        assert!(display(&mut app, 40, 10).contains("222222"));
+        let resized = display(&mut app, 100, 12);
+        assert!(resized.contains("222222"));
+        assert!(resized.contains("Live ROS"));
+        app.handle(key(KeyCode::Esc));
+        assert!(app.panel.is_none());
+        assert_eq!(app.selected_name().as_deref(), Some("long.array"));
     }
 
     #[test]
