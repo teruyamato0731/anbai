@@ -97,6 +97,7 @@ impl PanelScroll {
 
 const FILE_COLOR: Color = Color::LightBlue;
 const LIVE_COLOR: Color = Color::Magenta;
+const FIND_COLOR: Color = Color::LightCyan;
 
 fn status_marker(status: Status) -> (&'static str, Style) {
     let (symbol, color) = match status {
@@ -971,24 +972,38 @@ impl App {
                     }
                 )
             };
-            let available = find_area
-                .width
-                .saturating_sub((prefix.len() + suffix.len()) as u16);
+            let editing = self.search.is_some();
+            let available = find_area.width.saturating_sub(
+                (prefix.len() + suffix.len()) as u16 + u16::from(editing && suffix.is_empty()),
+            );
+            let query = query_suffix(&self.query, available);
+            let cursor_offset = prefix.len() + Line::raw(query.as_str()).width();
+            let accent = Style::default().fg(FIND_COLOR);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(prefix, Style::default().fg(Color::Green)),
-                    Span::raw(query_suffix(&self.query, available)),
+                    Span::styled(
+                        prefix,
+                        if editing {
+                            accent.add_modifier(Modifier::BOLD)
+                        } else {
+                            accent
+                        },
+                    ),
+                    Span::raw(query),
                     Span::styled(
                         suffix,
                         Style::default().fg(if matches.is_empty() && !self.query.is_empty() {
                             Color::Yellow
                         } else {
-                            Color::Green
+                            FIND_COLOR
                         }),
                     ),
                 ])),
                 find_area,
             );
+            if editing && cursor_offset < usize::from(find_area.width) {
+                frame.set_cursor_position((find_area.x + cursor_offset as u16, find_area.y));
+            }
             rows_area = rest;
         }
         // Account for the header and the table's viewport; mouse clicks may
@@ -1036,7 +1051,7 @@ impl App {
             } else {
                 "Enter:OK Esc:cancel Ctrl+U:clear"
             };
-            Line::styled(hint, Style::default().fg(Color::Green))
+            Line::styled(hint, Style::default().fg(FIND_COLOR))
         } else if self.must_refresh || !self.has_snapshot {
             Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
         } else {
@@ -2364,6 +2379,15 @@ mod tests {
         let row = app.parameter_rows.y;
         assert_eq!(buffer[(app.parameter_rows.x + 4, row)].fg, Color::Yellow);
         assert_eq!(buffer[(app.parameter_rows.x + 4, row + 2)].fg, Color::Reset);
+        assert_eq!(buffer[(app.parameter_rows.x, 1)].fg, FIND_COLOR);
+        assert!(
+            buffer[(app.parameter_rows.x, 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buffer[(0, 23)].fg, FIND_COLOR);
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (app.parameter_rows.x + 11, 1));
 
         for (width, hint) in [
             (
@@ -2377,6 +2401,16 @@ mod tests {
             assert!(screen.lines().last().unwrap().contains(hint), "{screen}");
         }
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        terminal
+            .draw(|frame| app.render(frame, "/robot/controller", Path::new("robot.yaml")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(
+            !buffer[(app.parameter_rows.x, 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_ne!(buffer[(0, 23)].fg, FIND_COLOR);
         app.handle(key(KeyCode::Char('n')));
         assert_eq!(app.selected_name().as_deref(), Some("same.gain"));
         app.handle(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
