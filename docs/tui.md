@@ -21,13 +21,14 @@ It requires an interactive terminal. The first read starts automatically.
 | Up / Down or `k` / `j` | Move the cursor or scroll |
 | Space / Enter | Select the highlighted file or node |
 | Enter (parameters) | Inspect the highlighted parameter |
-| v (details) | Toggle stacked / side-by-side layout |
+| `v` (details) | Toggle stacked / side-by-side layout |
 | `d` | Toggle differences only |
 | `/` | Find parameter names |
 | `n` / `N` | Next / previous match |
 | `r` | Refresh the current target |
 | `e` | Open the external editor |
-| `a` / `s` | Prepare Apply / Save (parameters panel) |
+| `a` / `s` (parameters) | Prepare Apply / Save for all file parameters |
+| `a` / `s` (details) | Prepare Apply / Save for this different parameter only |
 | `?` | Keyboard help and status symbols |
 | `q` / Ctrl-C | Quit when no confirmed write is in flight |
 
@@ -54,7 +55,7 @@ Ctrl+U clears the query. Press `/`, Ctrl+U, then Enter to clear highlighting.
 The separate `d` differences-only view determines which rows can be found.
 Find survives a refresh and resets when changing the active file or node.
 While entering text, navigation and write shortcuts are disabled. Apply/Save
-still prepares **all** file parameters, independently of the find query.
+from the list still prepares **all** file parameters, independently of the find query.
 
 | Marker | Status |
 | --- | --- |
@@ -70,8 +71,8 @@ strings default to side-by-side comparison with headings visible while scrolling
 short scalars default to stacked values. Press `v` to switch the layout while
 the detail panel is open. Narrow or short terminals keep the stacked view.
 Scroll with arrows or j/k and close with Enter or Esc. Very large names or values are marked as truncated
-beyond 32 KiB per item. The detail view cannot initiate writes or refresh, but
-can open the external editor. Press `?` for the read-only keyboard guide;
+beyond 32 KiB per item. The detail view can prepare a single-parameter confirmation or open the external
+editor; it cannot write directly or refresh. Press `?` for the read-only keyboard guide;
 scroll with arrows or j/k and close with `?` or Esc.
 
 A refresh runs off the terminal thread and retains the previous snapshot
@@ -86,13 +87,22 @@ synchronization.
   (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
   exact target and before/after values; scroll with j/k or arrows.
+- From the parameter detail screen (Enter), press `a` / `s` on a different
+  same-type parameter to prepare an explicit **single-parameter** plan. The
+  confirmation names that parameter as its scope. Other parameters, including
+  unrelated type mismatches or missing live values, are not part of the write
+  or live recheck. Missing or mismatched selected values are rejected on fresh
+  preflight. Save still checks the whole YAML document, including unchanged
+  values and source identity; Apply rechecks source identity and verifies only
+  the requested value after the atomic call. Cancel or complete the preview to
+  return to the comparison list. The Find query is never the write scope.
 - Only a deliberate `Enter` or `y` key on the rendered confirmation screen
   confirms; `n` or Escape cancels. Keys queued during preparation and repeat
   events do not confirm. An invalid or empty plan cannot write.
   After confirmation the same CLI execution paths and constraints for
   [Apply](cli.md#apply-file-values-to-one-live-node) and [Save](cli.md#save-live-values-to-an-existing-yaml-file) apply. Apply additionally refuses if file bytes or identity changed since
   the TUI preview; Save uses its existing strict source checks and atomic
-  same-directory replacement. A changed live value refuses either direction.
+  same-directory replacement. A changed live value in the plan scope refuses either direction.
 - One worker runs at a time. A confirmed write cannot be cancelled by quitting;
   wait for its reported result. After a successful write, the comparison is refreshed once automatically.
   After an error or an unknown outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
