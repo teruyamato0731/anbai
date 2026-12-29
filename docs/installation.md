@@ -4,10 +4,10 @@
 
 | ROS 2 | Ubuntu | Architecture |
 | --- | --- | --- |
-| Jazzy | 24.04 (Noble) | AMD64 |
-| Lyrical | 26.04 (Resolute) | AMD64 |
+| Jazzy | 24.04 (Noble) | AMD64, ARM64 |
+| Lyrical | 26.04 (Resolute) | AMD64, ARM64 |
 
-CI builds and runs integration tests on AMD64 and ARM64 against the official ROS base images for both distributions. The table lists the v0.1.0 release binary platforms; ARM64 release archives are not yet available. Build against the ROS distribution in which the binary will run. Other ROS 2 distributions and additional middleware configurations have not been validated.
+CI builds and runs integration tests on AMD64 and ARM64 against the official ROS base images for both distributions. The v0.2.0 release targets both architectures; the older v0.1.0 release has AMD64 archives only. Build against the ROS distribution in which the binary will run. Other ROS 2 distributions and additional middleware configurations have not been validated.
 
 ## Install a release binary
 
@@ -16,13 +16,15 @@ Download the archive for your installed ROS 2 distribution from
 The binary uses the shared libraries of that ROS distribution; install and
 source the matching ROS environment first. Rust is not required.
 
-For v0.1.0 on Jazzy (change `distro` to `lyrical` for Lyrical), use a fresh
+For v0.2.0 on Jazzy (change `distro` to `lyrical` for Lyrical and
+`arch` to `arm64` on ARM64), use a fresh
 download directory and verify the archive before extracting:
 
 ```sh
-version=0.1.0
+version=0.2.0
 distro=jazzy
-archive="anbai-$version-ros-$distro-linux-amd64.tar.gz"
+arch=amd64
+archive="anbai-$version-ros-$distro-linux-$arch.tar.gz"
 base="https://github.com/teruyamato0731/anbai/releases/download/v$version"
 cd "$(mktemp -d)"
 curl -fLO "$base/$archive"
