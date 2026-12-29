@@ -26,13 +26,14 @@ fn main() {
     } else {
         "Debug"
     };
-    run(
-        Command::new("cmake")
-            .args(["-S", "native", "-B"])
-            .arg(&build)
-            .arg(format!("-DCMAKE_BUILD_TYPE={profile}"))
-            .arg(format!("-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY={}", out.display())),
-    );
+    run(Command::new("cmake")
+        .args(["-S", "native", "-B"])
+        .arg(&build)
+        .arg(format!("-DCMAKE_BUILD_TYPE={profile}"))
+        .arg(format!(
+            "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY={}",
+            out.display()
+        )));
     run(Command::new("cmake").arg("--build").arg(&build));
 
     println!("cargo:rustc-link-search=native={}", out.display());

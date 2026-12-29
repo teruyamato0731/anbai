@@ -852,9 +852,7 @@ mod tests {
         assert!(!values.contains_key("exact"));
         assert!(read_text(source, "/robot/controller").is_err());
         assert!(read_effective_text(source, "/robot/*").is_err());
-        assert!(
-            read_effective_text("/robot/*: {ros__parameters: {gain: 1.0}}", "/other").is_err()
-        );
+        assert!(read_effective_text("/robot/*: {ros__parameters: {gain: 1.0}}", "/other").is_err());
         let reversed = concat!(
             "/robot/*:\n  ros__parameters:\n    gain: 3.0\n",
             "/robot/controller:\n  ros__parameters:\n    gain: 2.0\n",
