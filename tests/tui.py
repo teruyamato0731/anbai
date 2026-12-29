@@ -90,6 +90,16 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
         press(b"\r")
         wait_for(b"Parameter details", b"bits", b"File YAML (absent)",
                  b"Live ROS (bool_array)", b"[true, false]")
+        assert any("File YAML (absent)" in line and "Live ROS (bool_array)" in line
+                   for line in screen.text().splitlines()), screen.text()
+        press(b"v")
+        wait_for(b"Parameter details", b"Live ROS (bool_array)", b"v: side by side")
+        assert not any("File YAML (absent)" in line and "Live ROS (bool_array)" in line
+                       for line in screen.text().splitlines()), screen.text()
+        press(b"v")
+        wait_for(b"Parameter details", b"File YAML (absent)", b"Live ROS (bool_array)", b"v: stack")
+        assert any("File YAML (absent)" in line and "Live ROS (bool_array)" in line
+                   for line in screen.text().splitlines()), screen.text()
         press(b"asrynd\t")
         wait_for(b"Parameter details", b"Live ROS (bool_array)")
         if target_editor is not None:
@@ -117,9 +127,9 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
         wait_for(b"Keyboard help", b"Apply: File -> Live", b"Find parameter names", b"Parameter details")
-        # Search adds two help lines; the last status markers now need scrolling
+        # The last status markers need scrolling
         # on a 24-row terminal. Assert the actual visible scroll result.
-        press(b"jj")
+        press(b"jjj")
         wait_for(b"Keyboard help", b"Live only")
         press(b"asre\t\r")
         wait_for(b"Keyboard help", b"Live only")
