@@ -115,6 +115,10 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             assert "CONFIRM" not in screen.text(), screen.text()
             assert wildcard.read_bytes() == shared and fetch() == before
             press(b"1k ")
+            # Exact-only files retain their existing first-exact-node
+            # selection and Nodes focus. Choose the original target.
+            wait_for(b"Space: select", b"100.0", b"99.0")
+            press(b"j ")
             wait_for(b"a: apply", b"s: save", b"1.0", b"1.25")
             assert "Read-only" not in screen.text(), screen.text()
             press(quit_key)
