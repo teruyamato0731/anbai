@@ -2,7 +2,7 @@ use crate::{
     Result,
     files::{MAX_BYTES, read_source},
     native::{self, Value},
-    valid_fqn,
+    selector, valid_fqn,
 };
 use oneyaml::{Document, NodeKind, NodeRef, ScalarStyle};
 use ros_env::rcl_interfaces::msg::{Parameter, ParameterValue};
@@ -143,6 +143,13 @@ fn flatten(
 }
 
 fn origins(source: &str) -> Result<Origins> {
+    Ok(selector_origins(source, false)?.into_iter().collect())
+}
+
+fn selector_origins(
+    source: &str,
+    allow_patterns: bool,
+) -> Result<Vec<(String, BTreeMap<String, Location>)>> {
     if source.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with('%') || line.starts_with("---") || line.starts_with("...")
@@ -150,9 +157,13 @@ fn origins(source: &str) -> Result<Origins> {
         return Err("YAML directives and document markers are outside the preview subset".into());
     }
     let doc = Document::parse(source)?;
-    let mut result = BTreeMap::new();
+    let mut result = Vec::new();
     for (node, value) in mapping(doc.root().ok_or("missing YAML document")?)? {
-        if !valid_fqn(&node) {
+        if allow_patterns {
+            if !selector::valid_selector(&node) {
+                return Err("unsupported ROS node selector".into());
+            }
+        } else if !valid_fqn(&node) {
             return Err("only exact fully qualified node selectors are supported".into());
         }
         let fields = mapping(value)?;
@@ -167,7 +178,7 @@ fn origins(source: &str) -> Result<Origins> {
         if names.is_empty() {
             return Err("empty parameter mapping".into());
         }
-        result.insert(node, names);
+        result.push((node, names));
     }
     if result.is_empty() {
         return Err("empty parameter document".into());
@@ -362,6 +373,38 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
     typed(&snapshot, &origins)?
         .remove(node)
         .ok_or_else(|| "target node not found".into())
+}
+
+// Read-only comparison for an explicitly selected concrete node. The native
+// parser supplies each selector's typed values; preserve YAML declaration order
+// so a later matching selector overrides only the parameter names it declares.
+// Apply, Save, Preview, and the TUI retain the exact-selector subset for now.
+pub(super) fn read_effective_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
+    read_effective_text(&read_source(path)?, node)
+}
+
+fn read_effective_text(source: &str, node: &str) -> Result<BTreeMap<String, Value>> {
+    if !valid_fqn(node) {
+        return Err("comparison target must be an exact fully qualified node name".into());
+    }
+    let origins = selector_origins(source, true)?;
+    let scratch = Scratch::new()?;
+    let snapshot = scratch.0.join("before.yaml");
+    fs::write(&snapshot, source)?;
+    let mut effective = BTreeMap::new();
+    for (pattern, names) in origins {
+        let values = native::read_selector(&snapshot, &pattern)?;
+        if !names.keys().eq(values.keys()) {
+            return Err("source and ROS parameter names disagree".into());
+        }
+        if selector::matches(&pattern, node) {
+            effective.extend(values);
+        }
+    }
+    if effective.is_empty() {
+        return Err("target node not found in YAML".into());
+    }
+    Ok(effective)
 }
 
 // Render only supported ROS scalars; the native parser must reproduce every
@@ -793,6 +836,38 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_read_follows_declaration_order_and_keeps_exact_write_subset() {
+        let source = concat!(
+            "/**:\n  ros__parameters:\n    gain: 1.0\n    all: true\n",
+            "/robot/controller:\n  ros__parameters:\n    gain: 2.0\n    exact: 7\n",
+            "/robot/*:\n  ros__parameters:\n    gain: 3.0\n",
+            "/robot/**:\n  ros__parameters:\n    deep: 4\n",
+        );
+        let values = read_effective_text(source, "/robot/controller").unwrap();
+        assert_eq!(values["gain"], Value::Double(3.0_f64.to_bits()));
+        assert_eq!(values["all"], Value::Bool(true));
+        assert_eq!(values["exact"], Value::Int(7));
+        assert_eq!(values["deep"], Value::Int(4));
+        let values = read_effective_text(source, "/robot/nested/controller").unwrap();
+        assert_eq!(values["gain"], Value::Double(1.0_f64.to_bits()));
+        assert_eq!(values["deep"], Value::Int(4));
+        assert!(!values.contains_key("exact"));
+        assert!(read_text(source, "/robot/controller").is_err());
+        assert!(read_effective_text(source, "/robot/*").is_err());
+        assert!(
+            read_effective_text("/robot/n*: {ros__parameters: {gain: 1.0}}", "/robot/node")
+                .is_err()
+        );
+        assert!(
+            read_effective_text(
+                "/**: {ros__parameters: {gain: &v 1.0, other: *v}}",
+                "/robot/node"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn exact_origin_and_byte_local_replacement() {

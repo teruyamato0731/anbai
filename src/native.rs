@@ -17,6 +17,7 @@ struct Item {
 
 unsafe extern "C" {
     fn anbai_read_open(path: *const c_char, node: *const c_char) -> *mut c_void;
+    fn anbai_read_open_selector(path: *const c_char, selector: *const c_char) -> *mut c_void;
     fn anbai_read_close(handle: *mut c_void);
     fn anbai_read_count(handle: *const c_void) -> usize;
     fn anbai_read_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
@@ -42,13 +43,19 @@ pub(super) enum Value {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 impl Handle {
-    fn open(path: &Path, fqn: &str) -> Result<Self> {
+    fn open(path: &Path, fqn: &str, allow_patterns: bool) -> Result<Self> {
         let path = CString::new(path.as_os_str().as_bytes())?;
         let node = CString::new(fqn)?;
         // SAFETY: both strings live for the call; the C side owns only parsed data.
-        NonNull::new(unsafe { anbai_read_open(path.as_ptr(), node.as_ptr()) })
-            .map(Self)
-            .ok_or_else(|| "could not read exact FQN".into())
+        NonNull::new(unsafe {
+            if allow_patterns {
+                anbai_read_open_selector(path.as_ptr(), node.as_ptr())
+            } else {
+                anbai_read_open(path.as_ptr(), node.as_ptr())
+            }
+        })
+        .map(Self)
+        .ok_or_else(|| "could not read exact FQN".into())
     }
     fn item(&self, p: usize, e: usize) -> Result<Item> {
         let mut item = Item {
@@ -115,7 +122,11 @@ impl Handle {
 }
 
 pub(super) fn read(path: &Path, fqn: &str) -> Result<BTreeMap<String, Value>> {
-    Handle::open(path, fqn)?.read()
+    Handle::open(path, fqn, false)?.read()
+}
+
+pub(super) fn read_selector(path: &Path, selector: &str) -> Result<BTreeMap<String, Value>> {
+    Handle::open(path, selector, true)?.read()
 }
 
 impl Value {

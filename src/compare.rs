@@ -16,6 +16,13 @@ pub(super) fn read_file(path: &Path, target: &str) -> Result<Parameters> {
         .collect()
 }
 
+pub(super) fn read_effective_file(path: &Path, target: &str) -> Result<Parameters> {
+    preview::read_effective_file(path, target)?
+        .into_iter()
+        .map(|(name, value)| Ok((name, into_ros(value)?)))
+        .collect()
+}
+
 pub(super) fn into_ros(value: Value) -> Result<ParameterValue> {
     let mut result = ParameterValue::default();
     match value {

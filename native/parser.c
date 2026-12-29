@@ -21,7 +21,7 @@ typedef struct {
   const char *string;
 } read_item;
 
-read_handle *anbai_read_open(const char *path, const char *fqn)
+static read_handle *read_open(const char *path, const char *fqn, bool allow_patterns)
 {
   rcl_params_t *parsed = rcl_yaml_node_struct_init(rcutils_get_default_allocator());
   if (!parsed) return NULL;
@@ -29,7 +29,7 @@ read_handle *anbai_read_open(const char *path, const char *fqn)
   const rcl_node_params_t *selected = NULL;
   for (size_t n = 0; n < parsed->num_nodes; ++n) {
     const char *name = parsed->node_names[n];
-    if (!name || strchr(name, '*')) goto fail;
+    if (!name || (!allow_patterns && strchr(name, '*'))) goto fail;
     const char *canonical = name[0] == '/' ? name + 1 : name;
     if (fqn[0] == '/' && strcmp(canonical, fqn + 1) == 0) {
       if (selected) goto fail;
@@ -44,6 +44,18 @@ read_handle *anbai_read_open(const char *path, const char *fqn)
 fail:
   rcl_yaml_node_struct_fini(parsed);
   return NULL;
+}
+
+read_handle *anbai_read_open(const char *path, const char *fqn)
+{
+  return read_open(path, fqn, false);
+}
+
+/* Select the exact stored selector (not a wildcard expansion). Rust validates
+ * and matches selector tokens only in the read-only comparison path. */
+read_handle *anbai_read_open_selector(const char *path, const char *selector)
+{
+  return read_open(path, selector, true);
 }
 
 void anbai_read_close(read_handle *handle)

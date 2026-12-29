@@ -1,7 +1,8 @@
 # Command-line usage
 
 Commands assume `anbai` is on your PATH; see [installation](installation.md).
-All targets use exact fully qualified node names.
+All command targets use exact fully qualified node names. The read-only CLI
+comparison additionally supports ROS node selectors containing wildcards in YAML.
 
 Use `anbai --version` (or `anbai -V`) to identify the installed version.
 Like `--help`, it does not initialize the ROS graph.
@@ -68,9 +69,32 @@ anbai compare robot.yaml /robot/controller
 anbai compare robot.yaml /robot/controller --differences-only
 ```
 
-The same validated exact-selector YAML subset is read with ROS's native
-types, then the node's parameters are fetched with ListParameters and
-GetParameters. Output is sorted by name with four tab-separated fields:
+The validated YAML subset is read with ROS's native types, then the node's
+parameters are fetched with ListParameters and GetParameters. For this command
+only, top-level absolute YAML node selectors may contain whole-token
+`*` (one namespace/name token) or `**` (zero or more tokens).
+
+```yaml
+/**:
+  ros__parameters:
+    gain: 1.0
+/robot/controller:
+  ros__parameters:
+    gain: 2.0
+/robot/*:
+  ros__parameters:
+    enabled: true
+```
+
+For `/robot/controller`, matching selectors contribute values in file order;
+a later matching selector overrides the same parameter name (an exact selector
+does not automatically take priority). If no selector matches, comparison
+fails. Other restrictions remain, including plain keys, unique flattened
+origins per selector, and no aliases or anchors. Wildcards are not yet
+accepted by Apply, Save, Preview or the TUI; there is no implicit write
+to shared wildcard definitions.
+
+Output is sorted by name with four tab-separated fields:
 quoted parameter name, comparison result, file type/value, live type/value.
 
 ```text
