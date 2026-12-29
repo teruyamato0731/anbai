@@ -11,15 +11,7 @@ typedef struct {
   const rcl_node_params_t *node;
 } read_handle;
 
-/* This DTO is ours, not a mirror of a ROS structure. */
-typedef struct {
-  int32_t type;
-  const char *name;
-  size_t count;
-  int64_t integer;
-  double real;
-  const char *string;
-} read_item;
+#include "read_item.h"
 
 static read_handle *read_open(const char *path, const char *fqn, bool allow_patterns)
 {
@@ -51,8 +43,8 @@ read_handle *anbai_read_open(const char *path, const char *fqn)
   return read_open(path, fqn, false);
 }
 
-/* Select the exact stored selector (not a wildcard expansion). Rust validates
- * and matches selector tokens only in the read-only comparison path. */
+/* Select the exact stored selector to validate source origins, not to resolve
+ * wildcard matching or precedence. */
 read_handle *anbai_read_open_selector(const char *path, const char *selector)
 {
   return read_open(path, selector, true);

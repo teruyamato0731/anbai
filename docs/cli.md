@@ -86,7 +86,9 @@ only, top-level absolute YAML node selectors may contain whole-token
     enabled: true
 ```
 
-For `/robot/controller`, matching selectors contribute values in file order;
+Comparison uses rclcpp's public YAML parameter-map API to resolve selectors
+against the concrete node name. For `/robot/controller`, matching selectors
+contribute values in file order;
 a later matching selector overrides the same parameter name (an exact selector
 does not automatically take priority). If no selector matches, comparison
 fails. Other restrictions remain, including plain keys, unique flattened

@@ -143,13 +143,10 @@ fn flatten(
 }
 
 fn origins(source: &str) -> Result<Origins> {
-    Ok(selector_origins(source, false)?.into_iter().collect())
+    selector_origins(source, false)
 }
 
-fn selector_origins(
-    source: &str,
-    allow_patterns: bool,
-) -> Result<Vec<(String, BTreeMap<String, Location>)>> {
+fn selector_origins(source: &str, allow_patterns: bool) -> Result<Origins> {
     if source.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with('%') || line.starts_with("---") || line.starts_with("...")
@@ -157,7 +154,7 @@ fn selector_origins(
         return Err("YAML directives and document markers are outside the preview subset".into());
     }
     let doc = Document::parse(source)?;
-    let mut result = Vec::new();
+    let mut result = BTreeMap::new();
     for (node, value) in mapping(doc.root().ok_or("missing YAML document")?)? {
         if allow_patterns {
             if !selector::valid_selector(&node) {
@@ -178,7 +175,7 @@ fn selector_origins(
         if names.is_empty() {
             return Err("empty parameter mapping".into());
         }
-        result.push((node, names));
+        result.insert(node, names);
     }
     if result.is_empty() {
         return Err("empty parameter document".into());
@@ -375,9 +372,8 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
         .ok_or_else(|| "target node not found".into())
 }
 
-// Read-only comparison for an explicitly selected concrete node. The native
-// parser supplies each selector's typed values; preserve YAML declaration order
-// so a later matching selector overrides only the parameter names it declares.
+// Read-only comparison for an explicitly selected concrete node. Validate the
+// source subset independently, then delegate effective parameters to rclcpp.
 // Apply, Save, Preview, and the TUI retain the exact-selector subset for now.
 pub(super) fn read_effective_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
     read_effective_text(&read_source(path)?, node)
@@ -391,18 +387,18 @@ fn read_effective_text(source: &str, node: &str) -> Result<BTreeMap<String, Valu
     let scratch = Scratch::new()?;
     let snapshot = scratch.0.join("before.yaml");
     fs::write(&snapshot, source)?;
-    let mut effective = BTreeMap::new();
-    for (pattern, names) in origins {
-        let values = native::read_selector(&snapshot, &pattern)?;
+    for (pattern, names) in &origins {
+        let values = native::read_selector(&snapshot, pattern)?;
         if !names.keys().eq(values.keys()) {
             return Err("source and ROS parameter names disagree".into());
         }
-        if selector::matches(&pattern, node) {
-            effective.extend(values);
-        }
     }
-    if effective.is_empty() {
-        return Err("target node not found in YAML".into());
+    let effective = native::read_effective(&snapshot, node)?;
+    if effective
+        .keys()
+        .any(|name| !origins.values().any(|names| names.contains_key(name)))
+    {
+        return Err("source and ROS parameter names disagree".into());
     }
     Ok(effective)
 }
@@ -856,6 +852,17 @@ mod tests {
         assert!(!values.contains_key("exact"));
         assert!(read_text(source, "/robot/controller").is_err());
         assert!(read_effective_text(source, "/robot/*").is_err());
+        assert!(
+            read_effective_text("/robot/*: {ros__parameters: {gain: 1.0}}", "/other").is_err()
+        );
+        let reversed = concat!(
+            "/robot/*:\n  ros__parameters:\n    gain: 3.0\n",
+            "/robot/controller:\n  ros__parameters:\n    gain: 2.0\n",
+        );
+        assert_eq!(
+            read_effective_text(reversed, "/robot/controller").unwrap()["gain"],
+            Value::Double(2.0_f64.to_bits())
+        );
         assert!(
             read_effective_text("/robot/n*: {ros__parameters: {gain: 1.0}}", "/robot/node")
                 .is_err()

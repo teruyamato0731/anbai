@@ -48,6 +48,7 @@ jobs:
             cargo fmt --all -- --check
             cargo test --locked
             cargo build --locked
+            readelf -d target/debug/anbai
             cp target/debug/anbai /out/anbai
           '
       - name: Pack the tested binary and ROS image reference
