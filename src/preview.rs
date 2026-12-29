@@ -314,8 +314,26 @@ fn typed(path: &Path, origins: &Origins) -> Result<Values> {
 
 // List exact selectors from the bounded source using the same origin rules
 // as comparison. Typed ROS validation still occurs before reading a target.
-pub(super) fn node_names(path: &Path) -> Result<Vec<String>> {
-    Ok(origins(&read_source(path)?)?.into_keys().collect())
+pub(super) fn node_selection(path: &Path) -> Result<(Vec<String>, bool)> {
+    let origins = selector_origins(&read_source(path)?, true)?;
+    let effective = origins.keys().any(|node| !valid_fqn(node));
+    let nodes = origins.into_keys().filter(|node| valid_fqn(node)).collect();
+    Ok((nodes, effective))
+}
+
+// Classify and read the same immutable source so the UI's write mode
+// cannot disagree with the values fetched from that snapshot.
+pub(super) fn read_tui_file(path: &Path, node: &str) -> Result<(BTreeMap<String, Value>, bool)> {
+    let source = read_source(path)?;
+    let effective = selector_origins(&source, true)?
+        .keys()
+        .any(|key| !valid_fqn(key));
+    let values = if effective {
+        read_effective_text(&source, node)?
+    } else {
+        read_text(&source, node)?
+    };
+    Ok((values, effective))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,10 +373,6 @@ pub(super) fn source_position(path: &Path, node: &str, parameter: &str) -> Resul
     parameter_position(&read_source(path)?, node, parameter)
 }
 
-pub(super) fn read_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
-    read_text(&read_source(path)?, node)
-}
-
 pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Value>> {
     let origins = origins(source)?;
     if !origins.contains_key(node) {
@@ -374,7 +388,7 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
 
 // Read-only comparison for an explicitly selected concrete node. Validate the
 // source subset independently, then delegate effective parameters to rclcpp.
-// Apply, Save, Preview, and the TUI retain the exact-selector subset for now.
+// Apply, Save, and Preview retain the exact-selector subset.
 pub(super) fn read_effective_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
     read_effective_text(&read_source(path)?, node)
 }

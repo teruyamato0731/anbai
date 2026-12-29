@@ -241,7 +241,12 @@ fn compact_types(entry: &ComparisonRow) -> String {
     }
 }
 
-fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'static> {
+fn shortcut_line(
+    width: u16,
+    differences_only: bool,
+    navigation: bool,
+    effective: bool,
+) -> Line<'static> {
     let wide = width >= 70;
     let separator = if wide { " | " } else { " " };
     let filter = if differences_only {
@@ -295,6 +300,10 @@ fn shortcut_line(width: u16, differences_only: bool, navigation: bool) -> Line<'
                 items.insert(4, ("r", Style::default()));
             }
         }
+    }
+    if effective {
+        items.retain(|(label, _)| !matches!(*label, "a: apply" | "s: save" | "e: edit" | "e"));
+        items.insert(0, ("Read-only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
     let mut used = 0;
@@ -373,6 +382,7 @@ struct App {
     search: Option<Search>,
     selection: TableState,
     has_snapshot: bool,
+    effective: bool,
     busy: Option<Job>,
     preview: Option<Preview>,
     panel: Option<ReadOnlyPanel>,
@@ -394,6 +404,7 @@ impl App {
             search: None,
             selection: TableState::default(),
             has_snapshot: false,
+            effective: false,
             busy: None,
             preview: None,
             panel: None,
@@ -649,7 +660,7 @@ impl App {
         if let Some(preview) = &mut self.preview {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter
-                    if self.can_confirm && confirmation_key(key) =>
+                    if !self.effective && self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
@@ -669,6 +680,7 @@ impl App {
             && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
         if let Some(panel) = &mut self.panel {
             if key.code == KeyCode::Char('e')
+                && !self.effective
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && let ReadOnlyPanel::Detail { row, .. } = panel
@@ -679,6 +691,7 @@ impl App {
                 return Action::EditParameter(name);
             }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
+                && !self.effective
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && self.has_snapshot
@@ -782,12 +795,15 @@ impl App {
                 return Action::Refresh;
             }
             KeyCode::Char('e')
-                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
+                if !self.effective
+                    && key.kind == KeyEventKind::Press
+                    && key.modifiers == KeyModifiers::NONE =>
             {
                 return Action::Edit;
             }
             KeyCode::Char('a') | KeyCode::Char('s')
-                if key.kind == KeyEventKind::Press
+                if !self.effective
+                    && key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
                     && self.busy.is_none()
                     && self.has_snapshot
@@ -819,12 +835,13 @@ impl App {
         self.parameter_rows = Rect::default();
         let narrow = area.width < 48;
         let bordered = !narrow && (area.height >= 10 || external_footer.is_some());
-        let area = if self.show_target && !bordered {
+        let area = if (self.show_target || self.effective) && !bordered {
             let [node, rest] =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
             frame.render_widget(
                 Paragraph::new(format!(
-                    "{target} | {}",
+                    "{}{target} | {}",
+                    if self.effective { "Read-only | " } else { "" },
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
@@ -848,10 +865,7 @@ impl App {
                     .wrap(Wrap { trim: false }),
                 body,
             );
-            frame.render_widget(
-                Paragraph::new("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"),
-                footer,
-            );
+            frame.render_widget(Paragraph::new(self.recovery_hint()), footer);
             return;
         }
         // Reading replaces only the footer; do not resize the table to show
@@ -923,7 +937,13 @@ impl App {
             .collect();
         let (headers, widths) = if narrow {
             (
-                ["S", "Parameter", "Type", "File", "Live"],
+                [
+                    "S",
+                    "Parameter",
+                    "Type",
+                    if self.effective { "Eff." } else { "File" },
+                    "Live",
+                ],
                 [
                     Constraint::Length(1),
                     Constraint::Fill(3),
@@ -934,7 +954,17 @@ impl App {
             )
         } else {
             (
-                ["S", "Parameter", "Type", "File YAML", "Live ROS"],
+                [
+                    "S",
+                    "Parameter",
+                    "Type",
+                    if self.effective {
+                        "Effective YAML"
+                    } else {
+                        "File YAML"
+                    },
+                    "Live ROS",
+                ],
                 [
                     Constraint::Length(1),
                     Constraint::Fill(3),
@@ -974,8 +1004,9 @@ impl App {
                 .border_type(BorderType::Rounded)
                 .title_top(padded_title(Line::from(Span::styled(
                     format!(
-                        "{}{filter} ({}) | {target} <-> {path:?}",
+                        "{}{}{filter} ({}) | {target} <-> {path:?}",
                         if self.show_target { "[3]─" } else { "" },
+                        if self.effective { "Read-only | " } else { "" },
                         entries.len()
                     ),
                     if self.parameter_focus {
@@ -1093,11 +1124,24 @@ impl App {
             };
             Line::styled(hint, Style::default().fg(FIND_COLOR))
         } else if self.must_refresh || !self.has_snapshot {
-            Line::raw("r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help")
+            Line::raw(self.recovery_hint())
         } else {
-            shortcut_line(footer.width, self.differences_only, self.show_target)
+            shortcut_line(
+                footer.width,
+                self.differences_only,
+                self.show_target,
+                self.effective,
+            )
         };
         frame.render_widget(Paragraph::new(controls), footer);
+    }
+
+    fn recovery_hint(&self) -> &'static str {
+        if self.effective {
+            "r: refresh | 1/2/3: panel | Tab | q: quit | ?: help"
+        } else {
+            "r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"
+        }
     }
 
     fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
@@ -1171,12 +1215,18 @@ impl App {
         }
         if let Some(panel) = &mut self.panel {
             match panel {
-                ReadOnlyPanel::Help(scroll) => render_help(frame, scroll),
+                ReadOnlyPanel::Help(scroll) => render_help(frame, scroll, self.effective),
                 ReadOnlyPanel::Detail {
                     row,
                     scroll,
                     prefer_columns,
-                } => render_detail(frame, &self.rows[*row], *prefer_columns, scroll),
+                } => render_detail(
+                    frame,
+                    &self.rows[*row],
+                    *prefer_columns,
+                    scroll,
+                    self.effective,
+                ),
             }
             return;
         }
@@ -1210,11 +1260,34 @@ Status symbols:\n\
 ↑  File only\n\
 ↓  Live only";
 
-fn render_help(frame: &mut Frame, scroll: &mut PanelScroll) {
+const HELP_EFFECTIVE: &str = "\
+Effective YAML: read-only\n\
+Apply, Save and editor shortcuts are disabled.\n\n\
+d        Toggle differences\n\
+/        Find parameter names; n/N next/previous\n\
+Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
+r        Refresh\n\
+j/k, ↑↓  Select or scroll\n\
+Space    Select file / node\n\
+Enter    Parameter details / select item\n\
+Mouse    Click row, wheel to scroll\n\
+1/2/3    Files / Nodes / Parameters\n\
+Tab      Cycle panels\n\
+v        Toggle detail layout\n\
+q/Ctrl-C Quit\n\n\
+Status symbols:\n\
+=  Same\n\
+*  Different\n\
+!  Type mismatch\n\
+↑  File only\n\
+↓  Live only";
+
+fn render_help(frame: &mut Frame, scroll: &mut PanelScroll, effective: bool) {
+    let text = if effective { HELP_EFFECTIVE } else { HELP_TEXT };
     render_read_only_panel(
         frame,
         "Keyboard help",
-        Text::raw(HELP_TEXT),
+        Text::raw(text),
         "?/Esc: close | j/k: scroll",
         scroll,
     );
@@ -1256,7 +1329,7 @@ fn detail_field(
     }
 }
 
-fn detail_text(row: &ComparisonRow) -> Text<'static> {
+fn detail_text(row: &ComparisonRow, effective: bool) -> Text<'static> {
     let (marker, style) = status_marker(row.status);
     let name = row.name.escape_debug().to_string();
     let mut lines = vec![
@@ -1267,7 +1340,15 @@ fn detail_text(row: &ComparisonRow) -> Text<'static> {
         ),
         Line::default(),
     ];
-    let (file_heading, file) = detail_field("File YAML", FILE_COLOR, row.file.as_ref());
+    let (file_heading, file) = detail_field(
+        if effective {
+            "Effective YAML"
+        } else {
+            "File YAML"
+        },
+        FILE_COLOR,
+        row.file.as_ref(),
+    );
     let (live_heading, live) = detail_field("Live ROS", LIVE_COLOR, row.live.as_ref());
     lines.push(file_heading);
     lines.extend(file);
@@ -1292,12 +1373,21 @@ fn render_detail(
     row: &ComparisonRow,
     prefer_columns: bool,
     scroll: &mut PanelScroll,
+    effective: bool,
 ) {
     let area = frame.area();
     let name = detail_value(&row.name.escape_debug().to_string());
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
-    let controls = if row.status == Status::Different {
+    let controls = if effective {
+        if columns_available && prefer_columns {
+            "Esc: close | j/k: scroll | v: stack"
+        } else if columns_available {
+            "Esc: close | j/k: scroll | v: side by side"
+        } else {
+            "Esc: close | j/k: scroll"
+        }
+    } else if row.status == Status::Different {
         match (columns_available, prefer_columns, area.width) {
             (true, true, 100..) => {
                 "a: apply this | s: save this | e: edit | Esc: close | j/k: scroll | v: stack"
@@ -1323,12 +1413,16 @@ fn render_detail(
         "e: edit YAML | Enter/Esc: close | j/k: scroll"
     };
     if columns_available && prefer_columns {
-        render_detail_columns(frame, row, name, controls, scroll);
+        render_detail_columns(frame, row, name, controls, scroll, effective);
     } else {
         render_read_only_panel(
             frame,
-            "Parameter details",
-            detail_text(row),
+            if effective {
+                "Details (read-only)"
+            } else {
+                "Parameter details"
+            },
+            detail_text(row, effective),
             controls,
             scroll,
         );
@@ -1341,6 +1435,7 @@ fn render_detail_columns(
     name: Line<'static>,
     controls: &'static str,
     scroll: &mut PanelScroll,
+    effective: bool,
 ) {
     let [heading, name_area, status_area, body, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -1352,7 +1447,12 @@ fn render_detail_columns(
     .areas(frame.area());
     let (marker, style) = status_marker(row.status);
     frame.render_widget(
-        Paragraph::new("Parameter details").style(
+        Paragraph::new(if effective {
+            "Details (read-only)"
+        } else {
+            "Parameter details"
+        })
+        .style(
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
@@ -1380,8 +1480,16 @@ fn render_detail_columns(
         let total = value.line_count(inner.width);
         (block, inner, value, total)
     };
-    let (file_block, file_inner, file, file_total) =
-        column("File YAML", FILE_COLOR, row.file.as_ref(), file_area);
+    let (file_block, file_inner, file, file_total) = column(
+        if effective {
+            "Effective YAML"
+        } else {
+            "File YAML"
+        },
+        FILE_COLOR,
+        row.file.as_ref(),
+        file_area,
+    );
     let (live_block, live_inner, live, live_total) =
         column("Live ROS", LIVE_COLOR, row.live.as_ref(), live_area);
     // Both values move through the same wrapped-line offset. Keep the
@@ -1504,7 +1612,7 @@ fn render_plan(
 type Prepared = std::result::Result<(Plan, Vec<ComparisonRow>), String>;
 
 enum Output {
-    Refreshed(Snapshot),
+    Refreshed(std::result::Result<(Vec<ComparisonRow>, bool), String>),
     Prepared(Prepared),
     Executed(std::result::Result<String, String>),
 }
@@ -1527,7 +1635,13 @@ struct Worker {
 
 fn finish(app: &mut App, output: Output) {
     match output {
-        Output::Refreshed(result) => app.finish_refresh(result),
+        Output::Refreshed(result) => {
+            let rows = result.map(|(rows, effective)| {
+                app.effective = effective;
+                rows
+            });
+            app.finish_refresh(rows);
+        }
         Output::Prepared(result) => app.finish_prepare(result),
         Output::Executed(result) => app.finish_execute(result),
     }
@@ -1543,6 +1657,10 @@ fn start_work(
     scope: Scope,
 ) {
     if pending.is_some() {
+        return;
+    }
+    if app.effective && matches!(job, Job::Prepare(_) | Job::Execute) {
+        app.notice = Some("Effective YAML is read-only".into());
         return;
     }
     if job != Job::RefreshAfterWrite {
@@ -1727,6 +1845,7 @@ struct Workspace {
     files: Vec<PathBuf>,
     nodes: Vec<String>,
     file_index: usize,
+    effective: bool,
     target: String,
     file_cursor: ListState,
     node_cursor: ListState,
@@ -1740,9 +1859,9 @@ impl Workspace {
     fn new(files: &[&str], target: Option<&str>) -> Result<Self> {
         let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
         let first = files.first().ok_or("no YAML file")?;
-        let mut nodes = match preview::node_names(first) {
-            Ok(nodes) => nodes,
-            Err(_) if target.is_some() => vec![],
+        let (mut nodes, effective) = match preview::node_selection(first) {
+            Ok(selection) => selection,
+            Err(_) if target.is_some() => (vec![], false),
             Err(error) => return Err(error),
         };
         let name = match target {
@@ -1753,12 +1872,17 @@ impl Workspace {
                 }
                 name.to_owned()
             }
-            None => nodes.first().ok_or("no selectable node")?.clone(),
+            None => nodes.first().ok_or(if effective {
+                "wildcard-only file requires a concrete node: anbai tui FILE /fully/qualified/node"
+            } else {
+                "no selectable node"
+            })?.clone(),
         };
         let mut workspace = Self {
             files,
             nodes,
             file_index: 0,
+            effective,
             target: name,
             file_cursor: ListState::default(),
             node_cursor: ListState::default(),
@@ -1795,7 +1919,8 @@ impl Workspace {
     fn refresh_nodes(&mut self) {
         // Do not discard the current target merely because an editor removed it.
         // Its next comparison will fail closed until another target is selected.
-        if let Ok(mut nodes) = preview::node_names(self.path()) {
+        if let Ok((mut nodes, effective)) = preview::node_selection(self.path()) {
+            self.effective = effective;
             if !nodes.contains(&self.target) {
                 nodes.push(self.target.clone());
                 nodes.sort();
@@ -1834,16 +1959,21 @@ impl Workspace {
     // Return true when a new snapshot must be obtained.
     fn select_file(&mut self) -> bool {
         let index = self.file_cursor.selected().unwrap_or(self.file_index);
-        match preview::node_names(&self.files[index]) {
-            Ok(nodes) if !nodes.is_empty() => {
+        match preview::node_selection(&self.files[index]) {
+            Ok((mut nodes, effective)) if effective || !nodes.is_empty() => {
                 let changed_file = index != self.file_index;
-                let target = if !changed_file && nodes.contains(&self.target) {
+                let target = if effective || (!changed_file && nodes.contains(&self.target)) {
                     self.target.clone()
                 } else {
                     nodes[0].clone()
                 };
-                let changed = changed_file || self.target != target;
+                if effective && !nodes.contains(&target) {
+                    nodes.push(target.clone());
+                    nodes.sort();
+                }
+                let changed = changed_file || self.target != target || self.effective != effective;
                 self.file_index = index;
+                self.effective = effective;
                 self.nodes = nodes;
                 self.target = target;
                 self.focus(if self.nodes.len() > 1 {
@@ -2141,6 +2271,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
     }
     let mut workspace = Workspace::new(files, target)?;
     let mut app = App::new();
+    app.effective = workspace.effective;
     let mut pending = None;
     let mut editor_notice = None;
     let result: io::Result<()> = loop {
@@ -2152,6 +2283,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                     event::read()?;
                 }
                 workspace.refresh_nodes();
+                app.effective |= workspace.effective;
             }
             start_work(
                 &mut app,
@@ -2262,6 +2394,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                             };
                                             if changed {
                                                 app = App::new();
+                                                app.effective = workspace.effective;
                                                 start_work(
                                                     &mut app,
                                                     &mut pending,
@@ -2287,6 +2420,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                             }
                             Action::Refresh => {
                                 workspace.refresh_nodes();
+                                app.effective |= workspace.effective;
                                 start_work(
                                     &mut app,
                                     &mut pending,
@@ -2402,11 +2536,71 @@ mod tests {
     }
 
     #[test]
+    fn effective_snapshot_disables_all_write_and_editor_shortcuts() {
+        let mut app = App::new();
+        finish(
+            &mut app,
+            Output::Refreshed(Ok((vec![entry("gain", Status::Different)], true))),
+        );
+        let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        for (width, height) in [(110, 24), (32, 8)] {
+            let screen = display(&mut app, width, height);
+            assert!(screen.contains("Read-only"), "{screen}");
+            assert!(
+                !screen.contains("a: apply") && !screen.contains("s: save"),
+                "{screen}"
+            );
+            assert!(!screen.contains("e: edit"), "{screen}");
+        }
+        for key in ['a', 's', 'e'] {
+            assert!(app.handle(press(key)) == Action::None);
+        }
+        assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
+        for key in ['a', 's', 'e'] {
+            assert!(app.handle(press(key)) == Action::None);
+        }
+        let details = display(&mut app, 110, 24);
+        assert!(
+            details.contains("Details (read-only)") && details.contains("Effective YAML"),
+            "{details}"
+        );
+        assert!(
+            !details.contains("apply this")
+                && !details.contains("save this")
+                && !details.contains("e: edit"),
+            "{details}"
+        );
+        app.handle(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.handle(press('?'));
+        let help = display(&mut app, 110, 24);
+        assert!(help.contains("Effective YAML: read-only"), "{help}");
+        assert!(!help.contains("Apply: File"), "{help}");
+        app.handle(press('?'));
+        let mut worker = None;
+        start_work(
+            &mut app,
+            &mut worker,
+            Job::Prepare(Direction::Apply),
+            Path::new("unused"),
+            "/node",
+            None,
+            Scope::All,
+        );
+        assert!(worker.is_none());
+        finish(
+            &mut app,
+            Output::Refreshed(Ok((vec![entry("gain", Status::Different)], false))),
+        );
+        assert!(app.handle(press('a')) == Action::Prepare(Direction::Apply, Scope::All));
+    }
+
+    #[test]
     fn workspace_panels_keep_active_pair_and_fit_compact_view() {
         let mut workspace = Workspace {
             files: vec![PathBuf::from("robot.yaml"), PathBuf::from("drive.yaml")],
             nodes: vec!["/robot/controller".into(), "/robot/drive".into()],
             file_index: 0,
+            effective: false,
             target: "/robot/controller".into(),
             file_cursor: ListState::default(),
             node_cursor: ListState::default(),
@@ -2959,7 +3153,7 @@ mod tests {
             kind: "not_set",
             value: String::new(),
         });
-        let text = detail_text(&row);
+        let text = detail_text(&row, false);
         let line_text = |line: &Line<'_>| -> String {
             line.spans
                 .iter()

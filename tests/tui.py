@@ -21,7 +21,7 @@ def fetch():
     return subprocess.check_output(["/anbai", "fetch", TARGET], text=True, timeout=15)
 
 
-def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=None):
+def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=None, wildcard=None, effective_start=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
     initial = termios.tcgetattr(slave)
@@ -33,7 +33,9 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
         env["VISUAL"] = str(target_editor)
         env["EDITOR"] = "false"
     args = ["/anbai", "tui", str(path)]
-    if not choose:
+    if wildcard is not None:
+        args = ["/anbai", "tui", "--file", str(path), "--file", str(wildcard), "--node", TARGET]
+    elif not choose:
         args.append(TARGET)
     process = subprocess.Popen(
         args, stdin=slave, stdout=slave, stderr=slave,
@@ -81,6 +83,46 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
         os.write(master, key)
 
     try:
+        if effective_start:
+            original = path.read_bytes()
+            before = fetch()
+            wait_for(b"Read-only", b"Effective YAML", b"3.5", b"1.25")
+            press(b"ase?")
+            wait_for(b"Keyboard help", b"Effective YAML: read-only")
+            press(b"?")
+            wait_for(b"Read-only", b"Effective YAML")
+            press(quit_key)
+            wait_for(b"\x1b[?1049l")
+            assert process.wait(timeout=5) == 0
+            assert termios.tcgetattr(slave) == initial
+            assert path.read_bytes() == original and fetch() == before
+            return
+        if wildcard is not None:
+            original = path.read_bytes()
+            shared = wildcard.read_bytes()
+            before = fetch()
+            wait_for(b"All parameters", b"a: apply", b"s: save")
+            press(b"1j ")
+            wait_for(b"Read-only", b"Effective YAML", b"3.5", b"1.25", b"/test/controller")
+            assert "/**" not in screen.text(), screen.text()
+            press(b"3ase?")
+            wait_for(b"Keyboard help", b"Effective YAML: read-only")
+            assert "Apply: File" not in screen.text(), screen.text()
+            press(b"?/gain\r\r")
+            wait_for(b"Details (read-only)", b"Effective YAML (double)", b"3.5")
+            press(b"ase\x1b")
+            wait_for(b"Read-only", b"Effective YAML")
+            assert "CONFIRM" not in screen.text(), screen.text()
+            assert wildcard.read_bytes() == shared and fetch() == before
+            press(b"1k ")
+            wait_for(b"a: apply", b"s: save", b"1.0", b"1.25")
+            assert "Read-only" not in screen.text(), screen.text()
+            press(quit_key)
+            wait_for(b"\x1b[?1049l")
+            assert process.wait(timeout=5) == 0
+            assert termios.tcgetattr(slave) == initial
+            assert path.read_bytes() == original and wildcard.read_bytes() == shared and fetch() == before
+            return
         fetch_before = fetch() if editor is not None or target_editor is not None else None
         if choose:
             wait_for("[2]─Nodes".encode(), b"/other/controller", b"/test/controller", b"Space: select")
@@ -171,11 +213,21 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"a: apply", b"s: save", b"3.5", b"1.25")
             assert b"\x1b[2J" not in transcript, "full-screen clear on refresh"
             assert path.read_bytes() == modified
-            invalid = b"/**:\n  ros__parameters:\n    gain: 3.5\n"
+            shared = b"/**:\n  ros__parameters:\n    gain: 2.5\n"
+            path.write_bytes(shared)
+            press(b"r")
+            wait_for(b"Read-only", b"Effective YAML", b"2.5", b"1.25")
+            assert "a: apply" not in screen.text(), screen.text()
+            press(b"ase?")
+            wait_for(b"Keyboard help", b"Effective YAML: read-only")
+            press(b"?")
+            wait_for(b"Read-only", b"Effective YAML")
+            assert path.read_bytes() == shared and fetch() == live
+            invalid = b"/test/n*:\n  ros__parameters:\n    gain: 3.5\n"
             path.write_bytes(invalid)
             press(b"r")
             wait_for(b"Refreshing")
-            wait_for(b"Error", b"stale", b"snapshot", b"3.5", b"1.25")
+            wait_for(b"Error", b"stale", b"snapshot", b"2.5", b"1.25")
             assert path.read_bytes() == invalid
             path.write_bytes(original)
             press(b"r")
@@ -239,6 +291,13 @@ def test():
         nano.chmod(0o700)
         tui(path, b"q", target_editor=nano)
         tui(path, b"\x03", choose=True)
+        wildcard = Path(directory) / "shared.yaml"
+        wildcard.write_text(
+            "/**:\n  ros__parameters:\n    gain: 2.0\n"
+            "/test/*:\n  ros__parameters:\n    gain: 3.5\n"
+        )
+        tui(wildcard, b"q", effective_start=True)
+        tui(path, b"q", wildcard=wildcard)
         assert fetch() == before
         assert path.read_bytes() == source
         result = subprocess.run(["/anbai", "tui", str(path), TARGET], stdin=subprocess.DEVNULL,
