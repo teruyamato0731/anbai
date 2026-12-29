@@ -1185,9 +1185,8 @@ impl App {
 }
 
 const HELP_TEXT: &str = "\
-a        Apply: File -> Live\n\
-s        Save: File <- Live\n\
-         In details: apply/save this parameter only\n\
+a        Apply: File -> Live (details: this parameter only)\n\
+s        Save: File <- Live (details: this parameter only)\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
 Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
