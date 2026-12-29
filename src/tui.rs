@@ -1329,6 +1329,28 @@ fn detail_field(
     }
 }
 
+fn detail_origins(row: &ComparisonRow, effective: bool) -> Vec<Line<'static>> {
+    if !effective || row.file.is_none() {
+        return Vec::new();
+    }
+    match &row.origin {
+        Some(selector) => {
+            let mut lines = vec![detail_value(&format!("Defined by: {selector}"))];
+            if !crate::valid_fqn(selector) {
+                lines.push(Line::styled(
+                    "Shared selector: changing it may affect other current or future nodes.",
+                    Style::default().fg(Color::Yellow),
+                ));
+            }
+            lines
+        }
+        None => vec![Line::styled(
+            "Defined by: unknown",
+            Style::default().fg(Color::Yellow),
+        )],
+    }
+}
+
 fn detail_text(row: &ComparisonRow, effective: bool) -> Text<'static> {
     let (marker, style) = status_marker(row.status);
     let name = row.name.escape_debug().to_string();
@@ -1351,6 +1373,7 @@ fn detail_text(row: &ComparisonRow, effective: bool) -> Text<'static> {
     );
     let (live_heading, live) = detail_field("Live ROS", LIVE_COLOR, row.live.as_ref());
     lines.push(file_heading);
+    lines.extend(detail_origins(row, effective));
     lines.extend(file);
     lines.push(Line::default());
     lines.push(live_heading);
@@ -1470,13 +1493,14 @@ fn render_detail_columns(
 
     let [file_area, live_area] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(body);
-    let column = |label, color, field, area| {
+    let column = |label, color, field, area, mut lines: Vec<Line<'static>>| {
         let (heading, value) = detail_field(label, color, field);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .title_top(padded_title(heading));
         let inner = block.inner(area);
-        let value = Paragraph::new(value.unwrap_or_default()).wrap(Wrap { trim: false });
+        lines.push(value.unwrap_or_default());
+        let value = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
         let total = value.line_count(inner.width);
         (block, inner, value, total)
     };
@@ -1489,9 +1513,10 @@ fn render_detail_columns(
         FILE_COLOR,
         row.file.as_ref(),
         file_area,
+        detail_origins(row, effective),
     );
     let (live_block, live_inner, live, live_total) =
-        column("Live ROS", LIVE_COLOR, row.live.as_ref(), live_area);
+        column("Live ROS", LIVE_COLOR, row.live.as_ref(), live_area, Vec::new());
     // Both values move through the same wrapped-line offset. Keep the
     // headings visible and permit reaching the longer value's end.
     let total = file_total.max(live_total);
@@ -2516,6 +2541,7 @@ mod tests {
                 kind: "double",
                 value: "2.0".into(),
             }),
+            origin: None,
         }
     }
 
@@ -2533,6 +2559,33 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn effective_origins_are_visible_in_both_detail_layouts() {
+        let mut app = App::new();
+        let mut row = entry("gain", Status::Different);
+        row.origin = Some("/robot/**".into());
+        finish(&mut app, Output::Refreshed(Ok((vec![row], true))));
+        let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
+        for _ in 0..2 {
+            let details = display(&mut app, 110, 24);
+            assert!(details.contains("Defined by: /robot/**"), "{details}");
+            assert!(details.contains("Shared selector"), "{details}");
+            assert!(details.contains("future nodes"), "{details}");
+            assert!(details.contains("1.0") && details.contains("2.0"), "{details}");
+            app.handle(press('v'));
+        }
+
+        app.rows[0].origin = Some("/robot/controller".into());
+        let details = display(&mut app, 110, 24);
+        assert!(details.contains("Defined by: /robot/controller"), "{details}");
+        assert!(!details.contains("Shared selector"), "{details}");
+        app.rows[0].origin = None;
+        assert!(display(&mut app, 110, 24).contains("Defined by: unknown"));
+        app.rows[0].file = None;
+        assert!(!display(&mut app, 110, 24).contains("Defined by:"));
     }
 
     #[test]
