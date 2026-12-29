@@ -1277,9 +1277,9 @@ fn render_detail(
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
     let controls = if columns_available && prefer_columns {
-        "v: stack | e: edit YAML | Enter/Esc: close | j/k: scroll"
+        "e: edit YAML | Enter/Esc: close | j/k: scroll | v: stack"
     } else if columns_available {
-        "v: side by side | e: edit YAML | Enter/Esc: close | j/k: scroll"
+        "e: edit YAML | Enter/Esc: close | j/k: scroll | v: side by side"
     } else if area.width < 40 {
         "e:edit Esc:close j/k:scroll"
     } else {
@@ -2775,14 +2775,18 @@ mod tests {
             app.finish_refresh(Ok(vec![row]));
             app.handle(key(KeyCode::Enter));
             let stacked = display(&mut app, 100, 24);
-            assert!(stacked.contains("v: side by side"));
+            assert!(
+                stacked.contains("e: edit YAML | Enter/Esc: close | j/k: scroll | v: side by side")
+            );
             let has_columns = |text: &str| {
                 text.lines()
                     .any(|line| line.contains("File YAML") && line.contains("Live ROS"))
             };
             assert!(!has_columns(&stacked));
             assert!(app.handle(key(KeyCode::Char('v'))) == Action::None);
-            assert!(has_columns(&display(&mut app, 100, 24)));
+            let columns = display(&mut app, 100, 24);
+            assert!(has_columns(&columns));
+            assert!(columns.contains("e: edit YAML | Enter/Esc: close | j/k: scroll | v: stack"));
             assert!(!has_columns(&display(&mut app, 40, 10)));
             assert!(has_columns(&display(&mut app, 100, 24)));
             app.handle(key(KeyCode::Char('v')));
