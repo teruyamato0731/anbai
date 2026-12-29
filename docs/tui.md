@@ -133,7 +133,7 @@ unavailable in confirmation/help panels or during an in-flight operation.
 
 If quitting during a read, terminal restoration precedes waiting for the
 bounded current read to finish. The supported ROS distributions/platform remain
-Jazzy/Lyrical AMD64. Ratatui and Crossterm are used for terminal rendering and
+Jazzy/Lyrical on Linux AMD64 and ARM64. Ratatui and Crossterm are used for terminal rendering and
 input.
 
 To try both directions without hardware, see the [disposable Docker demo](../examples/docker/README.md)

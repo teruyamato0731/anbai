@@ -15,9 +15,9 @@ standard ROS parameter services and the installed ROS YAML parser, so no
 companion node is required.
 
 - Inspect YAML and live parameters side by side in a terminal UI.
-- Browse multiple files and nodes, inspect details, and open the YAML in your editor.
+- Browse multiple files and nodes, find parameter names, compare details, and open the YAML in your editor.
 - Apply validated file values to a live node or save live values back to YAML,
-  with an explicit preview and confirmation.
+  with an explicit preview and confirmation for all parameters or a single parameter.
 - Compare and synchronize through CLI commands, or use a read-only dry run.
 
 ## Try it
@@ -33,7 +33,7 @@ The demo uses a disposable parameter node and temporary YAML. See the
 
 ## Usage
 
-Install anbai for ROS 2 Jazzy or Lyrical on Linux AMD64 using the
+Install anbai for ROS 2 Jazzy or Lyrical on Linux AMD64 or ARM64 using the
 [installation guide](docs/installation.md).
 
 ```sh
