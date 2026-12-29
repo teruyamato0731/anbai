@@ -35,6 +35,26 @@ impl Direction {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    All,
+    Parameter(String),
+}
+
+impl Scope {
+    fn file_parameters(&self, mut file: Parameters) -> Result<Parameters> {
+        match self {
+            Self::All => Ok(file),
+            Self::Parameter(name) => {
+                let value = file
+                    .remove(name)
+                    .ok_or_else(|| format!("parameter {name:?} no longer exists in YAML"))?;
+                Ok(BTreeMap::from([(name.clone(), value)]))
+            }
+        }
+    }
+}
+
 enum Source {
     Apply(files::ReadSource),
     Save(files::Source),
@@ -57,6 +77,7 @@ impl Plan {
         path: &Path,
         target: &str,
         direction: Direction,
+        scope: Scope,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
         let source = match direction {
             Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
@@ -80,6 +101,9 @@ impl Plan {
         let (names, values) = read_live(&mut executor, &node, target, &names)?;
         let live: Parameters = names.into_iter().zip(values).collect();
         let rows = compare::comparison_rows(&file, &live)?;
+        // Restrict plan, live recheck and apply readback to the exact scope.
+        // Save still validates the entire candidate YAML typed map and source bytes.
+        let file = scope.file_parameters(file)?;
         let (changes, candidate, original) = match &source {
             Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
             Source::Save(s) => {
@@ -89,6 +113,9 @@ impl Plan {
             }
         };
         let mut description = String::new();
+        if let Scope::Parameter(name) = &scope {
+            writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
+        }
         if direction == Direction::Save && save::has_resize(&file, &changes) {
             writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
         }
@@ -356,4 +383,52 @@ pub(super) fn execute_save(
     }
     source.commit(candidate)?;
     Ok(format!("saved {changes_count} parameter(s) to {path:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(n: i64) -> ParameterValue {
+        ParameterValue {
+            type_: 2,
+            integer_value: n,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn selected_scope_plans_checks_and_verifies_only_exact_name() {
+        let file = Parameters::from([
+            ("gain".into(), value(1)),
+            ("gain.extra".into(), value(2)),
+            ("unrelated".into(), value(3)),
+        ]);
+        // Missing unrelated value must not block an explicit single-parameter plan.
+        let live = Parameters::from([("gain".into(), value(4)), ("gain.extra".into(), value(5))]);
+        assert!(apply::plan(&file, &live).is_err());
+        assert!(save::plan(&file, &live).is_err());
+        let selected = Scope::Parameter("gain".into())
+            .file_parameters(file.clone())
+            .unwrap();
+        let apply = apply::plan(&selected, &live).unwrap();
+        let save = save::plan(&selected, &live).unwrap();
+        assert_eq!(apply.len(), 1);
+        assert_eq!(save.len(), 1);
+        assert_eq!(apply[0].name, "gain");
+        assert_eq!(save[0].name, "gain");
+        assert_eq!(apply[0].value.integer_value, 1);
+        assert_eq!(save[0].value.integer_value, 4);
+        apply::recheck(&selected, &live, &[value(4)]).unwrap();
+        save::recheck(&selected, &live, &[value(4)]).unwrap();
+        assert!(apply::recheck(&selected, &live, &[value(5)]).is_err());
+        assert!(save::recheck(&selected, &live, &[value(5)]).is_err());
+        apply::verify(&selected, &[value(1)]).unwrap();
+        assert!(apply::verify(&selected, &[value(4)]).is_err());
+        assert!(
+            Scope::Parameter("missing".into())
+                .file_parameters(file)
+                .is_err()
+        );
+    }
 }

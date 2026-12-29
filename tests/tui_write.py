@@ -337,6 +337,43 @@ def test(directory):
         term.wait(b"atomic update rejected", b"gain too high")
         assert path.read_bytes() == rejected and cli("fetch", TARGET) == live
 
+        # Explicit detail scope works even if unrelated file names cannot sync.
+        scoped = golden.replace(b"gain: 3.0", b"gain: 2.0").replace(b'"other"', b'"pending"')
+        scoped += b'    file_only: 12\n    untouched: "wrong type"\n'
+        path.write_bytes(scoped)
+        term.refresh()
+        term.press(b"/gain\r")
+        term.wait(b"Find: /gain", b"a: apply")
+        term.press(b"\r")
+        term.wait(b"Parameter details", b"gain", b"a: apply this", b"s: save this")
+        term.press(b"a\r")
+        term.wait(b"CONFIRM", b"Apply:", b"1 parameter(s)", b'Scope: parameter "gain" only')
+        assert b'"label"' not in term.screen.text().encode()
+        assert cli("fetch", TARGET) == live and path.read_bytes() == scoped
+        term.press(b"y")
+        term.wait(b"applied 1 parameter(s)", b"verified 1 file parameter(s)")
+        term.wait(b"a: apply", b"s: save")
+        applied = cli("fetch", TARGET)
+        assert applied == live.replace('"gain"\tdouble\t3.0', '"gain"\tdouble\t2.0')
+        assert applied != live and path.read_bytes() == scoped
+
+        term.press(b"/\x15label\r")
+        term.wait(b"Find: /label", b"a: apply")
+        term.press(b"\r")
+        term.wait(b"Parameter details", b"label", b"a: apply this", b"s: save this")
+        term.prepare("save")
+        term.wait(b"1 parameter(s)", b'Scope: parameter "label" only')
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"a: apply", b"s: save")
+        assert path.read_bytes() == scoped.replace(b'"pending"', b'"other"')
+        assert cli("fetch", TARGET) == applied
+
+        # Returning to the list restores all-file scope and its strict rejection.
+        term.press(b"a")
+        term.wait(b"Plan rejected", b"no write", b"file_only")
+        assert cli("fetch", TARGET) == applied
+
     # A timeout is not cancellation or success, and there is no retry.
     slow = directory / "slow.yaml"
     slow.write_text(f"{SLOW}:\n  ros__parameters:\n    gain: 2\n")
@@ -370,7 +407,7 @@ if __name__ == "__main__":
                 raise AssertionError("fixture startup timed out")
             test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            assert transcript.count(b"TARGET_SET_ENTERED") == 4, transcript
+            assert transcript.count(b"TARGET_SET_ENTERED") == 5, transcript
             assert transcript.count(b"SLOW_SET_ENTERED") == 1, transcript
             print("ANBAI_TUI_WRITE_PASS")
         finally:

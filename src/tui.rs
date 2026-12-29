@@ -4,7 +4,7 @@ use crate::{
     Result,
     compare::{ComparisonRow, Field, Status},
     comparison_snapshot, preview,
-    write::{Direction, Plan},
+    write::{Direction, Plan, Scope},
 };
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -42,7 +42,7 @@ enum Action {
     Refresh,
     Edit,
     EditParameter(String),
-    Prepare(Direction),
+    Prepare(Direction, Scope),
     Execute,
     Quit,
 }
@@ -678,6 +678,24 @@ impl App {
                 self.panel = None;
                 return Action::EditParameter(name);
             }
+            if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
+                && key.kind == KeyEventKind::Press
+                && key.modifiers == KeyModifiers::NONE
+                && self.has_snapshot
+                && !self.must_refresh
+                && self.error.is_none()
+                && let ReadOnlyPanel::Detail { row, .. } = panel
+                && self.rows[*row].status == Status::Different
+            {
+                let direction = if key.code == KeyCode::Char('a') {
+                    Direction::Apply
+                } else {
+                    Direction::Save
+                };
+                let scope = Scope::Parameter(self.rows[*row].name.clone());
+                self.panel = None;
+                return Action::Prepare(direction, scope);
+            }
             let close_key = key.kind == KeyEventKind::Press
                 && (key.code == KeyCode::Esc
                     || (matches!(panel, ReadOnlyPanel::Detail { .. })
@@ -776,11 +794,14 @@ impl App {
                     && !self.must_refresh
                     && self.error.is_none() =>
             {
-                return Action::Prepare(if key.code == KeyCode::Char('a') {
-                    Direction::Apply
-                } else {
-                    Direction::Save
-                });
+                return Action::Prepare(
+                    if key.code == KeyCode::Char('a') {
+                        Direction::Apply
+                    } else {
+                        Direction::Save
+                    },
+                    Scope::All,
+                );
             }
             _ => {}
         }
@@ -1166,6 +1187,7 @@ impl App {
 const HELP_TEXT: &str = "\
 a        Apply: File -> Live\n\
 s        Save: File <- Live\n\
+         In details: apply/save this parameter only\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
 Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
@@ -1276,7 +1298,23 @@ fn render_detail(
     let name = detail_value(&row.name.escape_debug().to_string());
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
-    let controls = if columns_available && prefer_columns {
+    let controls = if row.status == Status::Different {
+        match (columns_available, prefer_columns, area.width) {
+            (true, true, 100..) => {
+                "a: apply this | s: save this | e: edit | Esc: close | j/k: scroll | v: stack"
+            }
+            (true, false, 100..) => {
+                "a: apply this | s: save this | e: edit | Esc: close | j/k: scroll | v: side by side"
+            }
+            (true, true, _) => "a:apply this s:save this e:edit Esc:close j/k:scroll v:stack",
+            (true, false, _) => {
+                "a:apply this s:save this e:edit Esc:close j/k:scroll v:side by side"
+            }
+            (false, _, 60..) => "a: apply this | s: save this | e: edit | Esc: close | j/k: scroll",
+            (false, _, 40..) => "a:apply s:save e:edit Esc:close",
+            _ => "a/s:sync this Esc:close",
+        }
+    } else if columns_available && prefer_columns {
         "e: edit YAML | Enter/Esc: close | j/k: scroll | v: stack"
     } else if columns_available {
         "e: edit YAML | Enter/Esc: close | j/k: scroll | v: side by side"
@@ -1503,6 +1541,7 @@ fn start_work(
     path: &Path,
     target: &str,
     plan: Option<Plan>,
+    scope: Scope,
 ) {
     if pending.is_some() {
         return;
@@ -1527,7 +1566,7 @@ fn start_work(
                     comparison_snapshot(&path, &target).map_err(|e| e.to_string()),
                 ),
                 Job::Prepare(direction) => Output::Prepared(
-                    Plan::prepare(&path, &target, direction).map_err(|e| e.to_string()),
+                    Plan::prepare(&path, &target, direction, scope).map_err(|e| e.to_string()),
                 ),
                 Job::Execute => Output::Executed(
                     plan.ok_or_else(|| "missing confirmed plan".to_owned())
@@ -2122,6 +2161,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                 workspace.path(),
                 &workspace.target,
                 None,
+                Scope::All,
             );
             app.notice = editor_notice.take();
             loop {
@@ -2143,6 +2183,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                         workspace.path(),
                         &workspace.target,
                         None,
+                        Scope::All,
                     );
                 }
                 terminal.draw(|frame| workspace.render(frame, &mut app))?;
@@ -2229,6 +2270,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                                     workspace.path(),
                                                     &workspace.target,
                                                     None,
+                                                    Scope::All,
                                                 );
                                             }
                                         }
@@ -2253,15 +2295,17 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                     workspace.path(),
                                     &workspace.target,
                                     None,
+                                    Scope::All,
                                 )
                             }
-                            Action::Prepare(direction) => start_work(
+                            Action::Prepare(direction, scope) => start_work(
                                 &mut app,
                                 &mut pending,
                                 Job::Prepare(direction),
                                 workspace.path(),
                                 &workspace.target,
                                 None,
+                                scope,
                             ),
                             Action::Execute => {
                                 if let Some(preview) = app.preview.take() {
@@ -2273,6 +2317,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                         workspace.path(),
                                         &workspace.target,
                                         Some(preview.plan),
+                                        Scope::All,
                                     );
                                 }
                             }
@@ -2586,8 +2631,12 @@ mod tests {
         );
         app.finish_refresh(Ok(vec![entry("日本語", Status::Different)]));
         assert_eq!(app.selected_name().as_deref(), Some("日本語"));
-        assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
-        assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
+        assert!(
+            app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply, Scope::All)
+        );
+        assert!(
+            app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save, Scope::All)
+        );
         assert_eq!(query_suffix("abcdef", 4), "…def");
         assert_eq!(query_suffix("日本語", 3), "…語");
         assert_eq!(query_suffix("abc", 0), "");
@@ -2629,14 +2678,16 @@ mod tests {
         assert!(app.handle(key(KeyCode::Esc)) == Action::None);
         assert_eq!(app.selected_name().as_deref(), Some("second"));
         assert!(app.panel.is_none());
-        assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
+        assert!(
+            app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply, Scope::All)
+        );
         app.begin_refresh();
         app.handle(key(KeyCode::Char('?')));
         assert!(app.panel.is_none());
     }
 
     #[test]
-    fn selected_parameter_details_preserve_filter_and_never_write() {
+    fn mismatched_parameter_details_preserve_filter_and_refuse_prepare() {
         let mut app = App::new();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let mut row = entry("long.parameter.name", Status::TypeMismatch);
@@ -2691,6 +2742,36 @@ mod tests {
         assert!(app.panel.is_none());
         assert!(app.differences_only);
         assert_eq!(app.selected_name().as_deref(), Some("long.parameter.name"));
+    }
+
+    #[test]
+    fn detail_write_shortcuts_prepare_only_exact_parameter() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.finish_refresh(Ok(vec![
+            entry("first", Status::Same),
+            entry("gain", Status::Different),
+            entry("gain.extra", Status::Different),
+        ]));
+        app.toggle_filter();
+        for (code, direction) in [('a', Direction::Apply), ('s', Direction::Save)] {
+            assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+            assert!(display(&mut app, 100, 24).contains("a: apply this | s: save this"));
+            assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
+            assert!(!app.can_confirm);
+            assert!(
+                app.handle(key(KeyCode::Char(code)))
+                    == Action::Prepare(direction, Scope::Parameter("gain".into()))
+            );
+            assert!(app.panel.is_none());
+            assert_eq!(app.selected_name().as_deref(), Some("gain"));
+        }
+        assert!(
+            app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply, Scope::All)
+        );
+        assert!(
+            app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save, Scope::All)
+        );
     }
 
     #[test]
@@ -2776,7 +2857,7 @@ mod tests {
             app.handle(key(KeyCode::Enter));
             let stacked = display(&mut app, 100, 24);
             assert!(
-                stacked.contains("e: edit YAML | Enter/Esc: close | j/k: scroll | v: side by side")
+                stacked.contains("a: apply this | s: save this | e: edit | Esc: close | j/k: scroll | v: side by side")
             );
             let has_columns = |text: &str| {
                 text.lines()
@@ -2786,7 +2867,9 @@ mod tests {
             assert!(app.handle(key(KeyCode::Char('v'))) == Action::None);
             let columns = display(&mut app, 100, 24);
             assert!(has_columns(&columns));
-            assert!(columns.contains("e: edit YAML | Enter/Esc: close | j/k: scroll | v: stack"));
+            assert!(columns.contains(
+                "a: apply this | s: save this | e: edit | Esc: close | j/k: scroll | v: stack"
+            ));
             assert!(!has_columns(&display(&mut app, 40, 10)));
             assert!(has_columns(&display(&mut app, 100, 24)));
             app.handle(key(KeyCode::Char('v')));
@@ -2901,8 +2984,12 @@ mod tests {
         assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
         assert!(app.handle(key(KeyCode::Char('e'))) == Action::Edit);
         app.finish_refresh(Ok(vec![entry("a", Status::Different)]));
-        assert!(app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply));
-        assert!(app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save));
+        assert!(
+            app.handle(key(KeyCode::Char('a'))) == Action::Prepare(Direction::Apply, Scope::All)
+        );
+        assert!(
+            app.handle(key(KeyCode::Char('s'))) == Action::Prepare(Direction::Save, Scope::All)
+        );
         assert!(app.handle(key(KeyCode::Char('y'))) == Action::None);
         assert!(app.handle(key(KeyCode::Enter)) == Action::None);
         assert!(matches!(app.panel, Some(ReadOnlyPanel::Detail { .. })));
