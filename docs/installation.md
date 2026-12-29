@@ -14,7 +14,9 @@ CI builds and runs integration tests on AMD64 and ARM64 against the official ROS
 Download the archive for your installed ROS 2 distribution from
 [GitHub Releases](https://github.com/teruyamato0731/anbai/releases).
 The binary uses the shared libraries of that ROS distribution; install and
-source the matching ROS environment first. Rust is not required.
+source the matching ROS environment first. Minimal installations must provide
+rclcpp as well as the ROS C libraries. The official ROS base images already
+include rclcpp. Rust is not required.
 
 For v0.2.0 on Jazzy (change `distro` to `lyrical` for Lyrical and
 `arch` to `arm64` on ARM64), use a fresh
@@ -43,9 +45,9 @@ extracted `LICENSE` and `THIRD_PARTY/` materials for reference.
 ## Build from source
 
 Use a sourced ROS 2 environment that provides the generated Rust interfaces,
-ROS C parser headers and libraries. Install the pinned Rust toolchain listed
-in [rust-toolchain.toml](../rust-toolchain.toml) via Rustup and standard C
-build tools (for example Ubuntu's `build-essential`).
+ROS C parser and rclcpp headers and libraries. Install the pinned Rust toolchain
+listed in [rust-toolchain.toml](../rust-toolchain.toml) via Rustup, C/C++ build
+tools and CMake (for example Ubuntu's `build-essential` and `cmake`).
 
 ```sh
 git clone https://github.com/teruyamato0731/anbai.git

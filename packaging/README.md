@@ -4,6 +4,9 @@ These scripts build and validate the Linux AMD64 or ARM64 binary for a matching 
 distribution. They do not publish a release. The Docker build environment is
 shared with ROS integration CI (`.github/ci/Dockerfile`). Supplemental
 license and notice texts live in [`licenses/`](licenses/README.md).
+The executable dynamically links the installed ROS libraries, including
+rclcpp, rather than bundling their shared objects. The release should be
+checked in the matching unmodified ROS base image.
 
 From a clean checkout with Docker and Python 3 available:
 

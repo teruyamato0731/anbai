@@ -11,8 +11,8 @@
 </p>
 
 anbai (塩梅) is a file-first ROS 2 parameter tool for interactive tuning. It uses
-standard ROS parameter services and the installed ROS YAML parser, so no
-companion node is required.
+standard ROS parameter services and the installed ROS YAML parser and rclcpp
+parameter-map API, so no companion node is required.
 
 - Inspect YAML and live parameters side by side in a terminal UI.
 - Browse multiple files and nodes, find parameter names, compare details, and open the YAML in your editor.

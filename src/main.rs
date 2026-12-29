@@ -4,6 +4,7 @@ mod files;
 mod native;
 mod preview;
 mod save;
+mod selector;
 mod tui;
 
 use rclrs::*;
@@ -330,9 +331,10 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
                 .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
                 .collect::<Result<_>>()?,
         ),
-        Command::Compare(path, target, _) => {
-            Some(compare::read_file(std::path::Path::new(path), target)?)
-        }
+        Command::Compare(path, target, _) => Some(compare::read_effective_file(
+            std::path::Path::new(path),
+            target,
+        )?),
         _ => None,
     };
     let (_context, mut executor, node, local_name) = local_ros()?;

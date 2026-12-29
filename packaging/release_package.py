@@ -168,7 +168,7 @@ def package_candidate(metadata, build, binary, repo, out, distro, arch, image, c
         (root / "README.txt").write_text(
             f"anbai {version} / ROS 2 {distro.title()} / Linux {arch.upper()}\n\n"
             f"Install and source the matching ROS 2 distribution: source /opt/ros/{distro}/setup.bash\n"
-            "Run ./anbai --help. ROS shared libraries are not included.\n"
+            "Run ./anbai --help. ROS shared libraries (including rclcpp) are not included.\n"
             "LICENSE and THIRD_PARTY contain licensing materials.\n"
             "Documentation: https://github.com/teruyamato0731/anbai/tree/v" + version + "/docs\n"
         )

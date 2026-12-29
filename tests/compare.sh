@@ -73,4 +73,77 @@ status=0
 /anbai compare "$tmp/disabled.yaml" /test/disabled >"$tmp/err.out" 2>"$tmp/err.log" || status=$?
 [[ $status == 1 && ! -s "$tmp/err.out" ]]
 grep -q 'service discovery timed out' "$tmp/err.log"
+# Startup override oracle: real nodes load the same YAML through ROS arguments.
+# Exact selectors may be overridden by later wildcard declarations.
+kill -KILL "$fixture_pid" 2>/dev/null || true
+wait "$fixture_pid" 2>/dev/null || true
+fixture_pid=
+cat >"$tmp/wildcard.yaml" <<'YAML'
+/**:
+  ros__parameters:
+    gain: 1.0
+    global_only: true
+/wild/controller:
+  ros__parameters:
+    gain: 2.0
+    early_only: 7
+/wild/*:
+  ros__parameters:
+    gain: 3.0
+    single_only: [1, 2]
+/wild/**:
+  ros__parameters:
+    deep_only: "deep"
+/**/controller:
+  ros__parameters:
+    suffix_only: "controller"
+/wild/late:
+  ros__parameters:
+    gain: 4.0
+YAML
+cp "$tmp/wildcard.yaml" "$tmp/wildcard.original"
+python3 -u /tests/wildcard_fixture.py "$tmp/wildcard.yaml" >"$tmp/fixture.log" 2>&1 &
+fixture_pid=$!
+for _ in {1..60}; do
+  if grep -Fxq WILDCARD_READY "$tmp/fixture.log"; then break; fi
+  kill -0 "$fixture_pid" 2>/dev/null || { cat "$tmp/fixture.log" >&2; exit 1; }
+  sleep .2
+done
+grep -Fxq WILDCARD_READY "$tmp/fixture.log" || { cat "$tmp/fixture.log" >&2; exit 1; }
+python3 - "$tmp/wildcard.yaml" <<'PY'
+import json
+import subprocess
+import sys
+
+expected = {
+    "/wild/controller": {"gain": "double:3.0", "global_only": "bool:true",
+                         "early_only": "integer:7", "single_only": "integer_array:[1, 2]",
+                         "deep_only": 'string:"deep"', "suffix_only": 'string:"controller"'},
+    "/wild/deep/controller": {"gain": "double:1.0", "global_only": "bool:true",
+                              "deep_only": 'string:"deep"', "suffix_only": 'string:"controller"'},
+    "/wild/late": {"gain": "double:4.0", "global_only": "bool:true",
+                   "single_only": "integer_array:[1, 2]", "deep_only": 'string:"deep"'},
+    "/other_wild/controller": {"gain": "double:1.0", "global_only": "bool:true",
+                               "suffix_only": 'string:"controller"'},
+    "/wild": {"gain": "double:1.0", "global_only": "bool:true",
+              "deep_only": 'string:"deep"'},
+}
+for node, values in expected.items():
+    output = subprocess.check_output(["/anbai", "compare", sys.argv[1], node], text=True)
+    rows = {json.loads(name): (status, file, live)
+            for name, status, file, live in (row.split("\t") for row in output.splitlines())}
+    assert {key: row for key, row in rows.items() if row[1] != "-"} == {
+        key: ("same", value, value) for key, value in values.items()
+    }, (node, rows)
+PY
+/anbai fetch /wild/controller >"$tmp/wildcard.before"
+for command in apply save; do
+  status=0
+  /anbai "$command" "$tmp/wildcard.yaml" /wild/controller --dry-run >"$tmp/err.out" 2>"$tmp/err.log" || status=$?
+  [[ $status == 1 && ! -s "$tmp/err.out" ]]
+  grep -q 'only exact fully qualified node selectors are supported' "$tmp/err.log"
+done
+/anbai fetch /wild/controller >"$tmp/wildcard.after"
+cmp "$tmp/wildcard.before" "$tmp/wildcard.after"
+cmp "$tmp/wildcard.yaml" "$tmp/wildcard.original"
 echo ANBAI_COMPARE_SMOKE_PASS

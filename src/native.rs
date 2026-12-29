@@ -1,4 +1,4 @@
-//! Private bridge for the installed ROS C YAML parser.
+//! Private bridge for the installed ROS C YAML parser and rclcpp resolver.
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
@@ -17,16 +17,33 @@ struct Item {
 
 unsafe extern "C" {
     fn anbai_read_open(path: *const c_char, node: *const c_char) -> *mut c_void;
+    fn anbai_read_open_selector(path: *const c_char, selector: *const c_char) -> *mut c_void;
     fn anbai_read_close(handle: *mut c_void);
     fn anbai_read_count(handle: *const c_void) -> usize;
     fn anbai_read_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
+    fn anbai_effective_open(path: *const c_char, node: *const c_char) -> *mut c_void;
+    fn anbai_effective_close(handle: *mut c_void);
+    fn anbai_effective_count(handle: *const c_void) -> usize;
+    fn anbai_effective_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
 }
 
-struct Handle(NonNull<c_void>);
+#[derive(Clone, Copy)]
+enum Reader {
+    Exact,
+    Selector,
+    Effective,
+}
+
+struct Handle(NonNull<c_void>, Reader);
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: open returned this unique owner; it is closed exactly once.
-        unsafe { anbai_read_close(self.0.as_ptr()) }
+        unsafe {
+            match self.1 {
+                Reader::Exact | Reader::Selector => anbai_read_close(self.0.as_ptr()),
+                Reader::Effective => anbai_effective_close(self.0.as_ptr()),
+            }
+        }
     }
 }
 
@@ -42,13 +59,19 @@ pub(super) enum Value {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 impl Handle {
-    fn open(path: &Path, fqn: &str) -> Result<Self> {
+    fn open(path: &Path, fqn: &str, reader: Reader) -> Result<Self> {
         let path = CString::new(path.as_os_str().as_bytes())?;
         let node = CString::new(fqn)?;
         // SAFETY: both strings live for the call; the C side owns only parsed data.
-        NonNull::new(unsafe { anbai_read_open(path.as_ptr(), node.as_ptr()) })
-            .map(Self)
-            .ok_or_else(|| "could not read exact FQN".into())
+        NonNull::new(unsafe {
+            match reader {
+                Reader::Exact => anbai_read_open(path.as_ptr(), node.as_ptr()),
+                Reader::Selector => anbai_read_open_selector(path.as_ptr(), node.as_ptr()),
+                Reader::Effective => anbai_effective_open(path.as_ptr(), node.as_ptr()),
+            }
+        })
+        .map(|handle| Self(handle, reader))
+        .ok_or_else(|| "could not read ROS parameters for target".into())
     }
     fn item(&self, p: usize, e: usize) -> Result<Item> {
         let mut item = Item {
@@ -60,7 +83,15 @@ impl Handle {
             string: std::ptr::null(),
         };
         // SAFETY: handle is alive, output storage is valid, C validates indexes.
-        if unsafe { anbai_read_item(self.0.as_ptr(), p, e, &mut item) } == 0 {
+        let success = unsafe {
+            match self.1 {
+                Reader::Exact | Reader::Selector => {
+                    anbai_read_item(self.0.as_ptr(), p, e, &mut item)
+                }
+                Reader::Effective => anbai_effective_item(self.0.as_ptr(), p, e, &mut item),
+            }
+        };
+        if success == 0 {
             return Err("invalid or unsupported parameter".into());
         }
         Ok(item)
@@ -71,7 +102,7 @@ impl Handle {
         if ptr.is_null() {
             return Err("null string".into());
         }
-        // SAFETY: the C parser owns the NUL-terminated string while self lives.
+        // SAFETY: the native handle owns the NUL-terminated string while self lives.
         Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
     }
     fn atom(&self, item: &Item) -> Result<Value> {
@@ -86,7 +117,12 @@ impl Handle {
     fn read(&self) -> Result<BTreeMap<String, Value>> {
         let mut values = BTreeMap::new();
         // SAFETY: the owned handle stays live for the entire iteration.
-        let count = unsafe { anbai_read_count(self.0.as_ptr()) };
+        let count = unsafe {
+            match self.1 {
+                Reader::Exact | Reader::Selector => anbai_read_count(self.0.as_ptr()),
+                Reader::Effective => anbai_effective_count(self.0.as_ptr()),
+            }
+        };
         for p in 0..count {
             let first = self.item(p, 0)?;
             let name = self.copy_string(first.name)?;
@@ -115,7 +151,15 @@ impl Handle {
 }
 
 pub(super) fn read(path: &Path, fqn: &str) -> Result<BTreeMap<String, Value>> {
-    Handle::open(path, fqn)?.read()
+    Handle::open(path, fqn, Reader::Exact)?.read()
+}
+
+pub(super) fn read_selector(path: &Path, selector: &str) -> Result<BTreeMap<String, Value>> {
+    Handle::open(path, selector, Reader::Selector)?.read()
+}
+
+pub(super) fn read_effective(path: &Path, fqn: &str) -> Result<BTreeMap<String, Value>> {
+    Handle::open(path, fqn, Reader::Effective)?.read()
 }
 
 impl Value {
