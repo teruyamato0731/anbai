@@ -908,7 +908,8 @@ mod tests {
             "/robot/**:\n  ros__parameters:\n    gain: 1.0\n    pid:\n      ki: 0.1\n",
             "/**/controller:\n  ros__parameters:\n    vals: [-0.0, 0.0]\n",
         );
-        let (values, origins) = read_effective_text_impl(source, "/robot/controller", true).unwrap();
+        let (values, origins) =
+            read_effective_text_impl(source, "/robot/controller", true).unwrap();
         assert_eq!(values["gain"], Value::Double(1.0_f64.to_bits()));
         assert_eq!(
             origins,

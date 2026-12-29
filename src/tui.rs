@@ -1515,8 +1515,13 @@ fn render_detail_columns(
         file_area,
         detail_origins(row, effective),
     );
-    let (live_block, live_inner, live, live_total) =
-        column("Live ROS", LIVE_COLOR, row.live.as_ref(), live_area, Vec::new());
+    let (live_block, live_inner, live, live_total) = column(
+        "Live ROS",
+        LIVE_COLOR,
+        row.live.as_ref(),
+        live_area,
+        Vec::new(),
+    );
     // Both values move through the same wrapped-line offset. Keep the
     // headings visible and permit reaching the longer value's end.
     let total = file_total.max(live_total);
@@ -2574,13 +2579,19 @@ mod tests {
             assert!(details.contains("Defined by: /robot/**"), "{details}");
             assert!(details.contains("Shared selector"), "{details}");
             assert!(details.contains("future nodes"), "{details}");
-            assert!(details.contains("1.0") && details.contains("2.0"), "{details}");
+            assert!(
+                details.contains("1.0") && details.contains("2.0"),
+                "{details}"
+            );
             app.handle(press('v'));
         }
 
         app.rows[0].origin = Some("/robot/controller".into());
         let details = display(&mut app, 110, 24);
-        assert!(details.contains("Defined by: /robot/controller"), "{details}");
+        assert!(
+            details.contains("Defined by: /robot/controller"),
+            "{details}"
+        );
         assert!(!details.contains("Shared selector"), "{details}");
         app.rows[0].origin = None;
         assert!(display(&mut app, 110, 24).contains("Defined by: unknown"));

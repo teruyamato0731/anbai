@@ -97,9 +97,7 @@ impl Handle {
                 Reader::Exact | Reader::Selector => {
                     anbai_read_item(self.0.as_ptr(), p, e, &mut item)
                 }
-                Reader::Effective { .. } => {
-                    anbai_effective_item(self.0.as_ptr(), p, e, &mut item)
-                }
+                Reader::Effective { .. } => anbai_effective_item(self.0.as_ptr(), p, e, &mut item),
             }
         };
         if success == 0 {
