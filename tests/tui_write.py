@@ -405,6 +405,7 @@ def test_wildcard(directory):
 
     def refresh(term):
         term.press(b"r")
+        term.wait(b"Refreshing")
         term.wait(b"Apply only", b"Effective YAML", b"a: apply")
 
     def preview(term, *extra):
@@ -454,7 +455,7 @@ def test_wildcard(directory):
         term.wait(b"applied 1 parameter(s)", b"verified 1 file parameter(s)")
         term.wait(b"Apply only", b"a: apply")
         applied = cli("fetch", TARGET)
-        assert applied == before.replace('"gain"\tdouble\t2.0', '"gain"\tdouble\t5.0')
+        assert applied == before.replace('"gain"\tdouble\t1.0', '"gain"\tdouble\t5.0')
         assert applied != before
         assert cli("fetch", sibling) == sibling_before and path.read_bytes() == shared
 
@@ -495,6 +496,7 @@ def test_wildcard(directory):
         # Exact snapshot becoming wildcard before a write must also fail closed.
         path.write_bytes(exact)
         term.press(b"r")
+        term.wait(b"Refreshing")
         term.wait(b"a: apply", b"s: save")
         path.write_bytes(shared)
         term.press(b"s")
@@ -504,6 +506,9 @@ def test_wildcard(directory):
 
 
 if __name__ == "__main__":
+    # Separate runs give the exact and wildcard scenarios fresh fixtures.
+    wildcard_only = sys.argv[1:] == ["--wildcard"]
+    assert not sys.argv[1:] or wildcard_only, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -517,12 +522,14 @@ if __name__ == "__main__":
                 time.sleep(0.1)
             else:
                 raise AssertionError("fixture startup timed out")
-            test(directory)
-            test_wildcard(directory)
+            if wildcard_only:
+                test_wildcard(directory)
+            else:
+                test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            assert transcript.count(b"TARGET_SET_ENTERED") == 9, transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == 1, transcript
-            print("ANBAI_TUI_WRITE_PASS")
+            assert transcript.count(b"TARGET_SET_ENTERED") == (4 if wildcard_only else 5), transcript
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only else 1), transcript
+            print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")
         finally:
             fixture.kill()
             fixture.wait()
