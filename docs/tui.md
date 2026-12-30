@@ -43,7 +43,7 @@ separate target. Optional `--node` selects the initial node in the first file.
 Selecting a file reads its exact YAML node names, not the live graph. Changing the pair
 discards the previous snapshot and reads the new target without writing.
 
-## Wildcard selectors (read-only)
+## Wildcard selectors (Apply only)
 
 Use the ordinary TUI command with a concrete node name, even if that node
 does not have an exact selector in the file:
@@ -54,7 +54,7 @@ anbai tui --file robot.yaml --file shared.yaml --node /robot/controller
 ```
 
 When the file includes ROS wildcard selectors, the TUI automatically shows
-**Effective YAML** and marks the comparison **Read-only**. It uses the same
+**Effective YAML** and marks the comparison **Apply only**. It uses the same
 rclcpp resolution as the CLI [compare](cli.md#compare-yaml-with-a-live-node)
 command, including declaration order and later overrides.
 Parameter details show **Defined by** with the last contributing selector,
@@ -70,10 +70,15 @@ wildcard-only initial file requires an explicit concrete target. When selecting
 a wildcard file from a multi-file workspace, the current concrete target is
 retained. If no selector matches it, the comparison reports an error.
 
-Apply, Save, and editor shortcuts (including parameter details) are disabled
-for the entire wildcard file, even for parameters also defined by an exact
-selector. This avoids ambiguous source edits and accidental changes to shared
-definitions. Select an exact-only file to use the normal write workflow.
+Apply resolves the effective values for the selected concrete node only.
+Press `a` in the list for all effective parameters, or in details for a single
+different parameter. Confirm the named live target and scope; the query does
+not narrow the all-parameter scope. Apply uses the same typed atomic request
+and source/live rechecks as exact-only files. A changed file mode or unknown
+source attribution rejects the plan. The YAML is never changed and no request
+is sent to other nodes. Save and editor shortcuts remain disabled for the
+entire wildcard file, including exact-selector parameters, to avoid ambiguous
+source edits. The CLI Apply/Save/Preview exact-only subset is unchanged.
 
 ## Parameter comparison
 

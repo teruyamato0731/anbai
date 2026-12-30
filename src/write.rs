@@ -64,6 +64,7 @@ pub(super) struct Plan {
     path: PathBuf,
     target: String,
     direction: Direction,
+    effective: bool,
     source: Source,
     file: Parameters,
     live: Parameters,
@@ -78,7 +79,11 @@ impl Plan {
         target: &str,
         direction: Direction,
         scope: Scope,
+        expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        if expected_effective && direction == Direction::Save {
+            return Err("Save is disabled for Effective YAML".into());
+        }
         let source = match direction {
             Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
             Direction::Save => Source::Save(files::Source::open(path)?),
@@ -87,7 +92,11 @@ impl Plan {
             Source::Apply(s) => s.text(),
             Source::Save(s) => s.text(),
         };
-        let file = preview::read_text(text, target)?
+        let (values, effective, origins) = preview::read_tui_text(text, target)?;
+        if effective != expected_effective {
+            return Err("YAML mode changed since comparison; refresh first".into());
+        }
+        let file = values
             .into_iter()
             .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
             .collect::<Result<Parameters>>()?;
@@ -100,10 +109,16 @@ impl Plan {
         )?;
         let (names, values) = read_live(&mut executor, &node, target, &names)?;
         let live: Parameters = names.into_iter().zip(values).collect();
-        let rows = compare::comparison_rows(&file, &live)?;
+        let mut rows = compare::comparison_rows(&file, &live)?;
+        for row in &mut rows {
+            row.origin = origins.get(&row.name).cloned();
+        }
         // Restrict plan, live recheck and apply readback to the exact scope.
         // Save still validates the entire candidate YAML typed map and source bytes.
         let file = scope.file_parameters(file)?;
+        if effective && file.keys().any(|name| !origins.contains_key(name)) {
+            return Err("Effective YAML source attribution is unknown; no apply".into());
+        }
         let (changes, candidate, original) = match &source {
             Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
             Source::Save(s) => {
@@ -113,6 +128,18 @@ impl Plan {
             }
         };
         let mut description = String::new();
+        if effective {
+            writeln!(
+                &mut description,
+                "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
+            )?;
+            if scope == Scope::All {
+                writeln!(
+                    &mut description,
+                    "Scope: all effective parameters for this node only\n"
+                )?;
+            }
+        }
         if let Scope::Parameter(name) = &scope {
             writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
         }
@@ -148,6 +175,7 @@ impl Plan {
                 path: path.to_owned(),
                 target: target.to_owned(),
                 direction,
+                effective,
                 source,
                 file,
                 live,
@@ -161,6 +189,9 @@ impl Plan {
 
     pub(super) fn direction(&self) -> Direction {
         self.direction
+    }
+    pub(super) fn effective(&self) -> bool {
+        self.effective
     }
     pub(super) fn count(&self) -> usize {
         self.changes.len()

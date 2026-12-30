@@ -92,8 +92,9 @@ a later matching selector overrides the same parameter name (an exact selector
 does not automatically take priority). If no selector matches, comparison
 fails. Other restrictions remain, including plain keys, unique flattened
 origins per selector, and no aliases or anchors. Wildcards are not yet
-accepted by Apply, Save or Preview; the [TUI effective view](tui.md#wildcard-selectors-read-only)
-disables writes and editor shortcuts for wildcard files. There is no implicit
+accepted by CLI Apply, Save or Preview; the [TUI effective view](tui.md#wildcard-selectors-apply-only)
+allows explicit Apply to one concrete node, but disables Save and editor shortcuts
+for wildcard files. There is no implicit
 write to shared wildcard definitions.
 
 Output is sorted by name with four tab-separated fields:
