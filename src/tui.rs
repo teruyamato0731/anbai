@@ -659,7 +659,8 @@ impl App {
         }
         if let Some(preview) = &mut self.preview {
             match key.code {
-                KeyCode::Char('y') | KeyCode::Enter if self.can_confirm && confirmation_key(key) =>
+                KeyCode::Char('y') | KeyCode::Enter
+                    if self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
@@ -1722,7 +1723,11 @@ fn start_work(
         app.notice = Some("Save is disabled for Effective YAML".into());
         return;
     }
-    if job == Job::Execute && plan.as_ref().is_some_and(|p| p.effective() != app.effective) {
+    if job == Job::Execute
+        && plan
+            .as_ref()
+            .is_some_and(|p| p.effective() != app.effective)
+    {
         app.error = Some("YAML mode changed; refresh first; no write".into());
         app.must_refresh = true;
         return;
