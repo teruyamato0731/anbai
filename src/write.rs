@@ -40,6 +40,8 @@ impl Direction {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     All,
+    // Bulk TUI Save: only winning exact definitions, never shared.
+    ExactDefinitions,
     Parameter(String),
     SharedParameter { name: String, selector: String },
 }
@@ -47,7 +49,7 @@ pub(super) enum Scope {
 impl Scope {
     fn file_parameters(&self, mut file: Parameters) -> Result<Parameters> {
         match self {
-            Self::All => Ok(file),
+            Self::All | Self::ExactDefinitions => Ok(file),
             Self::Parameter(name) | Self::SharedParameter { name, .. } => {
                 let value = file
                     .remove(name)
@@ -57,6 +59,15 @@ impl Scope {
         }
     }
 }
+
+#[derive(Debug)]
+pub(super) struct ModeChanged;
+impl std::fmt::Display for ModeChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YAML mode changed since comparison; refresh first")
+    }
+}
+impl std::error::Error for ModeChanged {}
 
 enum Source {
     Apply(files::ReadSource),
@@ -75,6 +86,7 @@ pub(super) struct Plan {
     candidate: Option<String>,
     shared_graph: Option<Vec<String>>,
     description: String,
+    skipped_shared: usize,
 }
 
 impl Plan {
@@ -106,7 +118,7 @@ impl Plan {
         };
         let (values, effective, origins) = preview::read_tui_text(text, target)?;
         if effective != expected_effective {
-            return Err("YAML mode changed since comparison; refresh first".into());
+            return Err(ModeChanged.into());
         }
         let file = values
             .into_iter()
@@ -127,9 +139,24 @@ impl Plan {
         }
         // Restrict plan, live recheck and apply readback to the exact scope.
         // Save still validates the entire candidate YAML typed map and source bytes.
-        let file = scope.file_parameters(file)?;
+        let mut file = scope.file_parameters(file)?;
         if effective && file.keys().any(|name| !origins.contains_key(name)) {
             return Err("Effective YAML source attribution is unknown; no write".into());
+        }
+        // Filter only verified shared origins, before Save validates live values.
+        // An unknown origin never becomes an implicit skip.
+        let mut skipped = Vec::new();
+        if effective && direction == Direction::Save && scope == Scope::ExactDefinitions {
+            for (name, value) in &file {
+                if origins.get(name).is_some_and(|origin| origin != target)
+                    && live
+                        .get(name)
+                        .is_none_or(|other| !compare::same(value, other))
+                {
+                    skipped.push((name.clone(), origins[name].clone()));
+                }
+            }
+            file.retain(|name, _| origins.get(name).is_some_and(|origin| origin == target));
         }
         let mut shared_impact = None;
         let (changes, candidate, original) = match &source {
@@ -223,7 +250,23 @@ impl Plan {
                     "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
                 )?;
             }
-            if scope == Scope::All {
+            if scope == Scope::ExactDefinitions {
+                writeln!(&mut description, "Scope: winning exact definitions only")?;
+                writeln!(
+                    &mut description,
+                    "Skipped shared parameters ({}):",
+                    skipped.len()
+                )?;
+                for (name, origin) in &skipped {
+                    writeln!(&mut description, "  {name:?} ({origin})")?;
+                }
+                if !skipped.is_empty() {
+                    writeln!(
+                        &mut description,
+                        "Open parameter details to edit a shared definition explicitly.\n"
+                    )?;
+                }
+            } else if scope == Scope::All {
                 writeln!(
                     &mut description,
                     "Scope: all effective parameters for this node only\n"
@@ -273,6 +316,7 @@ impl Plan {
                 candidate,
                 shared_graph: shared_impact.map(|_| graph),
                 description,
+                skipped_shared: skipped.len(),
             },
             rows,
         ))
@@ -286,6 +330,9 @@ impl Plan {
     }
     pub(super) fn count(&self) -> usize {
         self.changes.len()
+    }
+    pub(super) fn skipped_shared(&self) -> usize {
+        self.skipped_shared
     }
     pub(super) fn description(&self) -> &str {
         &self.description
