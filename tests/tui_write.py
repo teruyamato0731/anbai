@@ -533,27 +533,48 @@ def test_wildcard_save(directory):
         cli("apply", external, TARGET, "-y")
 
     with Terminal(path, TARGET, effective=True) as term:
-        # No exact selector exists. Ordinary Save must not create one.
+        # A rejected single-parameter Save remains on the detail, and
+        # the alternative Apply can be previewed without refreshing.
+        term.press(b"/gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"Defined by: /apply_test/*")
         term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        term.wait(b"Details (node only)", b"Plan rejected", b"shared selector")
+        term.press(b"a")
+        term.wait(b"CONFIRM Apply", b'Scope: parameter "gain" only')
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == shared and cli("fetch", TARGET) == before
 
-        # A manually defined exact gain is allowed, but the differing shared
-        # label still prevents an all-parameter Save. No parameter is added.
+        # No exact selector exists. Ordinary Save must not create one.
+        term.press(b"s")
+        term.wait(b"No changes; shared parameters skipped", b"Skipped shared parameters (2)")
+        term.press(b"y")
+        assert path.read_bytes() == shared
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
+        assert path.read_bytes() == shared and cli("fetch", TARGET) == before
+
+        # Bulk Save applies exact gain, explicitly skipping the differing shared label.
         partial = shared + (f"{TARGET}:\n  ros__parameters:\n"
                             '    gain: 4.0 # exact\n').encode()
         path.write_bytes(partial)
         refresh(term)
-        term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
-        assert path.read_bytes() == partial and cli("fetch", TARGET) == before
+        preview(term, b"Skipped shared parameters (1)", b'"label" (/apply_test/*)')
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"Node only", b"s: save")
+        assert path.read_bytes() == partial.replace(b"gain: 4.0 # exact", b"gain: 1.0 # exact")
+        assert cli("fetch", TARGET) == before
+        assert cli("compare", path, sibling) == sibling_comparison
 
         # Provide existing exact definitions for both changed parameters.
         source = partial + b'    label: "shared" # exact\n'
         path.write_bytes(source)
         refresh(term)
         preview(term, b"Update winning exact selector: /apply_test/target",
-                b"Scope: all effective parameters for this node only")
+                b"Scope: winning exact definitions only")
         term.press(b"n")
         term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == before
@@ -615,7 +636,9 @@ def test_wildcard_save(directory):
         path.write_bytes(shadowed)
         refresh(term)
         term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        term.wait(b"No changes; shared parameters skipped", b"Skipped shared parameters (2)")
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
         assert cli("fetch", sibling) == sibling_before
 

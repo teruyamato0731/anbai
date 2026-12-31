@@ -81,8 +81,10 @@ is sent to other nodes.
 Save (`s`) updates only existing parameters whose winning declaration is the
 selected concrete node's exact selector, preserving unrelated source bytes.
 It never adds selectors or parameters, reorders declarations, or changes a
-shared value implicitly. If any changed parameter is defined by a shared
-selector, an all-parameter plan fails as a whole. Select an exact-winning
+shared value implicitly. An all-parameter TUI Save skips verified shared
+definitions and explicitly lists skipped differences; only winning exact
+definitions are updated. Unknown origins or invalid exact edits still refuse
+the plan. Select an exact-winning
 parameter in the detail view to save it individually. Use the editor outside
 anbai to explicitly restructure the YAML.
 
@@ -156,7 +158,9 @@ synchronization.
   same-directory replacement. A changed live value in the plan scope refuses either direction.
 - One worker runs at a time. A confirmed write cannot be cancelled by quitting;
   wait for its reported result. After a successful write, the comparison is refreshed once automatically.
-  After an error or an unknown outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
+  A rejected read-only plan keeps the detail open and allows another action.
+  If the YAML mode changed, or a confirmed write failed or has an unknown
+  outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
   no automatic retry or rollback is attempted. Race windows and the lack of
   compare-and-set still apply. Use disposable fixtures first.
 
