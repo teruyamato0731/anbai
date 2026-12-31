@@ -165,7 +165,13 @@ impl Handle {
             }
         }
         if values.is_empty()
-            && !matches!(self.1, Reader::Effective { allow_unmatched: true, .. })
+            && !matches!(
+                self.1,
+                Reader::Effective {
+                    allow_unmatched: true,
+                    ..
+                }
+            )
         {
             return Err("empty parameter map".into());
         }

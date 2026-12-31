@@ -857,12 +857,20 @@ fn audited_effective(
         return Err("native selector order differs; file not saved".into());
     }
     let matched = provenance.matched_selectors.clone();
-    if !order.iter().filter(|key| matched.contains(key)).eq(matched.iter()) {
+    if !order
+        .iter()
+        .filter(|key| matched.contains(key))
+        .eq(matched.iter())
+    {
         return Err("native matched selector order differs; file not saved".into());
     }
     let mut overlay = BTreeMap::new();
     for selector in &matched {
-        for name in source_values.get(selector).ok_or("unknown matched selector")?.keys() {
+        for name in source_values
+            .get(selector)
+            .ok_or("unknown matched selector")?
+            .keys()
+        {
             overlay.insert(name.clone(), selector.clone());
         }
     }
@@ -906,10 +914,17 @@ pub(super) fn save_shared_candidate(
     fs::write(&before, source)?;
     let source_values = typed_selectors(&before, &before_origins)?;
     let (effective, winners, _) = audited_effective(&before, target, &order, &source_values)?;
-    if winners.get(&change.name).is_none_or(|winner| winner != shared) {
-        return Err("selected parameter no longer has the reviewed shared origin; file not saved".into());
+    if winners
+        .get(&change.name)
+        .is_none_or(|winner| winner != shared)
+    {
+        return Err(
+            "selected parameter no longer has the reviewed shared origin; file not saved".into(),
+        );
     }
-    let old = effective.get(&change.name).ok_or("missing effective value")?;
+    let old = effective
+        .get(&change.name)
+        .ok_or("missing effective value")?;
     let new = save_value(&change.value)?;
     let location = before_origins
         .get(shared)
@@ -940,7 +955,10 @@ pub(super) fn save_shared_candidate(
         if old_winners != new_winners || old_matched != new_matched {
             return Err("candidate changed native selector resolution; file not saved".into());
         }
-        if old_winners.get(&change.name).is_some_and(|winner| winner == shared) {
+        if old_winners
+            .get(&change.name)
+            .is_some_and(|winner| winner == shared)
+        {
             old_effective.insert(change.name.clone(), new.clone());
             affected.push(node.clone());
         } else if old_matched.iter().any(|key| key == shared) {
@@ -1256,10 +1274,10 @@ mod tests {
         let mut values = typed_selectors(&path, &origins).unwrap();
         // Force unknown/inconsistent source attribution without guessing
         // native matching. The audit rejects even when the graph node is exact.
-        values.get_mut("/robot/*").unwrap().insert(
-            "gain".into(),
-            Value::Double(3.0_f64.to_bits()),
-        );
+        values
+            .get_mut("/robot/*")
+            .unwrap()
+            .insert("gain".into(), Value::Double(3.0_f64.to_bits()));
         assert!(audited_effective(&path, "/robot/controller", &order, &values).is_err());
     }
 

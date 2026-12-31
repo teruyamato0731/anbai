@@ -86,7 +86,9 @@ impl Plan {
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
         let shared_selector = match (&scope, direction) {
-            (Scope::SharedParameter { selector, .. }, Direction::SaveShared) if expected_effective => {
+            (Scope::SharedParameter { selector, .. }, Direction::SaveShared)
+                if expected_effective =>
+            {
                 Some(selector.as_str())
             }
             (Scope::SharedParameter { .. }, _) | (_, Direction::SaveShared) => {
@@ -138,7 +140,8 @@ impl Plan {
                     let [change] = changes.as_slice() else {
                         return Err("shared Save requires one different typed parameter".into());
                     };
-                    let result = preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
+                    let result =
+                        preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
                     // Recheck the selected live input and graph before showing the confirmation.
                     let observed = read_service!(
                         executor,
@@ -153,7 +156,9 @@ impl Plan {
                     );
                     save::recheck(&file, &live, &observed.values)?;
                     if discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph {
-                        return Err("visible graph changed during shared preview; file not saved".into());
+                        return Err(
+                            "visible graph changed during shared preview; file not saved".into(),
+                        );
                     }
                     s.recheck()?;
                     let candidate = result.text.clone();
@@ -180,15 +185,27 @@ impl Plan {
                     "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
                     shared_selector.ok_or("missing shared selector")?
                 )?;
-                writeln!(&mut description, "Visible nodes whose YAML value changes ({}):", impact.affected.len())?;
+                writeln!(
+                    &mut description,
+                    "Visible nodes whose YAML value changes ({}):",
+                    impact.affected.len()
+                )?;
                 for name in &impact.affected {
                     writeln!(&mut description, "  {name}")?;
                 }
-                writeln!(&mut description, "Matching but overridden ({}):", impact.overridden.len())?;
+                writeln!(
+                    &mut description,
+                    "Matching but overridden ({}):",
+                    impact.overridden.len()
+                )?;
                 for name in &impact.overridden {
                     writeln!(&mut description, "  {name}")?;
                 }
-                writeln!(&mut description, "Visible nodes not matched: {}\n", impact.unmatched)?;
+                writeln!(
+                    &mut description,
+                    "Visible nodes not matched: {}\n",
+                    impact.unmatched
+                )?;
             } else {
                 writeln!(
                     &mut description,
@@ -290,7 +307,12 @@ impl Plan {
             ),
             Source::Save(source) if self.direction == Direction::SaveShared => {
                 let graph = self.shared_graph.ok_or("missing shared graph snapshot")?;
-                let observed = discover_names(&mut executor, &node, &local_name, Duration::from_millis(300))?;
+                let observed = discover_names(
+                    &mut executor,
+                    &node,
+                    &local_name,
+                    Duration::from_millis(300),
+                )?;
                 if observed != graph {
                     return Err("visible graph changed since shared preview; file not saved".into());
                 }

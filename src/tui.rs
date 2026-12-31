@@ -1431,7 +1431,10 @@ fn render_detail(
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
     let shared_edit = effective
         && row.status == Status::Different
-        && row.origin.as_ref().is_some_and(|selector| !crate::valid_fqn(selector));
+        && row
+            .origin
+            .as_ref()
+            .is_some_and(|selector| !crate::valid_fqn(selector));
     let controls = if shared_edit {
         if columns_available && prefer_columns {
             "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll | v: stack"
@@ -2703,13 +2706,14 @@ mod tests {
             let action = app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
             if expected {
                 assert!(
-                    action == Action::Prepare(
-                        Direction::SaveShared,
-                        Scope::SharedParameter {
-                            name: "gain".into(),
-                            selector: "/robot/*".into(),
-                        },
-                    )
+                    action
+                        == Action::Prepare(
+                            Direction::SaveShared,
+                            Scope::SharedParameter {
+                                name: "gain".into(),
+                                selector: "/robot/*".into(),
+                            },
+                        )
                 );
             } else {
                 assert!(action == Action::None);
