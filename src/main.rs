@@ -16,11 +16,11 @@ use ros_env::rcl_interfaces::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     io::{self, IsTerminal, Write},
     process::ExitCode,
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,6 +29,9 @@ const USAGE: &str = "Usage: anbai --help | anbai --version | anbai nodes | anbai
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
+// Exclude only helper node identities actually created by this process.
+// A separate process or user node is still part of the observed graph.
+static OWNED_ROS_NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteMode {
@@ -220,6 +223,22 @@ fn discover_names(
         .collect();
     names.sort_unstable();
 
+    Ok(names)
+}
+
+// Shared Save observes concrete application nodes, not our own disposable
+// service clients. DDS may briefly retain a previous local helper after drop.
+fn discover_shared_names(
+    executor: &mut Executor,
+    node: &Node,
+    local_name: &str,
+    discovery_window: Duration,
+) -> Result<Vec<String>> {
+    let mut names = discover_names(executor, node, local_name, discovery_window)?;
+    let owned = OWNED_ROS_NAMES
+        .lock()
+        .map_err(|_| "local ROS node registry unavailable")?;
+    names.retain(|name| !owned.contains(name));
     Ok(names)
 }
 

@@ -1,7 +1,7 @@
 //! Shared write execution and typed TUI preview plans. No terminal I/O.
 use crate::{
-    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, files, fqn, local_ros,
-    preview, read_live, render, save,
+    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names, files,
+    fqn, local_ros, preview, read_live, render, save,
 };
 use rclrs::*;
 use ros_env::rcl_interfaces::{
@@ -142,8 +142,12 @@ impl Plan {
                     };
                     // The read service can appear before the graph settles. Use a
                     // longer, fresh bounded observation for the shared scope.
-                    graph =
-                        discover_names(&mut executor, &node, &local_name, Duration::from_secs(1))?;
+                    graph = discover_shared_names(
+                        &mut executor,
+                        &node,
+                        &local_name,
+                        Duration::from_secs(2),
+                    )?;
                     let result =
                         preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
                     // Recheck the selected live input and graph before showing the confirmation.
@@ -159,11 +163,13 @@ impl Plan {
                         }
                     );
                     save::recheck(&file, &live, &observed.values)?;
-                    if discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph {
-                        return Err(
-                            "visible graph changed during shared preview; file not saved".into(),
-                        );
-                    }
+                    let current = discover_shared_names(
+                        &mut executor,
+                        &node,
+                        &local_name,
+                        Duration::ZERO,
+                    )?;
+                    verify_shared_graph(&graph, &current)?;
                     s.recheck()?;
                     let candidate = result.text.clone();
                     shared_impact = Some(result);
@@ -311,9 +317,13 @@ impl Plan {
             ),
             Source::Save(source) if self.direction == Direction::SaveShared => {
                 let graph = self.shared_graph.ok_or("missing shared graph snapshot")?;
-                let observed =
-                    discover_names(&mut executor, &node, &local_name, Duration::from_secs(1))?;
-                let observed_graph = observed;
+                source.recheck()?;
+                let observed_graph = discover_shared_names(
+                    &mut executor,
+                    &node,
+                    &local_name,
+                    Duration::from_secs(2),
+                )?;
                 let observed = read_service!(
                     executor,
                     node,
@@ -326,11 +336,10 @@ impl Plan {
                     }
                 );
                 save::recheck(&self.file, &self.live, &observed.values)?;
-                if observed_graph != graph
-                    || discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph
-                {
-                    return Err("visible graph changed since shared preview; file not saved".into());
-                }
+                verify_shared_graph(&graph, &observed_graph)?;
+                let final_graph =
+                    discover_shared_names(&mut executor, &node, &local_name, Duration::ZERO)?;
+                verify_shared_graph(&graph, &final_graph)?;
                 source.commit(self.candidate.as_deref().ok_or("missing save candidate")?)?;
                 Ok(format!("saved shared definition to {:?}", self.path))
             }
@@ -347,6 +356,18 @@ impl Plan {
             ),
         }
     }
+}
+
+fn verify_shared_graph(reviewed: &[String], observed: &[String]) -> Result<()> {
+    if reviewed == observed {
+        return Ok(());
+    }
+    let added = observed.iter().find(|name| !reviewed.contains(name));
+    let removed = reviewed.iter().find(|name| !observed.contains(name));
+    Err(format!(
+        "visible graph changed since shared preview; file not saved (added: {added:?}; removed: {removed:?})"
+    )
+    .into())
 }
 
 // These functions are also the existing CLI's final execution path. They
