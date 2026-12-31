@@ -878,7 +878,9 @@ pub(super) fn save_effective_candidate(
         if !seen.insert(name) || !parameter_key(name) {
             return Err("duplicate or unsupported save parameter; file not saved".into());
         }
-        let old = expected_effective.get(name).ok_or("missing effective value")?;
+        let old = expected_effective
+            .get(name)
+            .ok_or("missing effective value")?;
         let new = save_value(&change.value)?;
         let same_type = match (old, &new) {
             (Value::Array(old_kind, _), Value::Array(new_kind, _)) => old_kind == new_kind,
@@ -909,7 +911,11 @@ pub(super) fn save_effective_candidate(
     }
 
     let candidate = if append {
-        let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        let newline = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let mut candidate = source.to_owned();
         if !candidate.ends_with('\n') {
             candidate.push_str(newline);
@@ -945,11 +951,15 @@ pub(super) fn save_effective_candidate(
     let (effective, after_winners) = read_effective_text_impl(&candidate, target, true)?;
     if effective != expected_effective
         || !effective.keys().eq(after_winners.keys())
-        || changes
-            .iter()
-            .any(|change| after_winners.get(&change.name).is_none_or(|winner| winner != target))
+        || changes.iter().any(|change| {
+            after_winners
+                .get(&change.name)
+                .is_none_or(|winner| winner != target)
+        })
     {
-        return Err("candidate effective values differ from intended values; file not saved".into());
+        return Err(
+            "candidate effective values differ from intended values; file not saved".into(),
+        );
     }
     Ok((candidate, append))
 }
@@ -1071,12 +1081,9 @@ mod tests {
     #[test]
     fn effective_save_appends_only_unique_exact_override() {
         let source = "/robot/**:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7";
-        let (candidate, append) = save_effective_candidate(
-            source,
-            "/robot/controller",
-            &[double_change("gain", 2.0)],
-        )
-        .unwrap();
+        let (candidate, append) =
+            save_effective_candidate(source, "/robot/controller", &[double_change("gain", 2.0)])
+                .unwrap();
         assert!(append);
         assert_eq!(
             candidate,
@@ -1122,12 +1129,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            save_effective_candidate(
-                shared,
-                "/robot/*",
-                &[double_change("gain", 2.0)],
-            )
-            .is_err()
+            save_effective_candidate(shared, "/robot/*", &[double_change("gain", 2.0)],).is_err()
         );
         let wrong_type = Parameter {
             name: "gain".into(),
