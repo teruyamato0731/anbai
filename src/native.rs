@@ -54,7 +54,7 @@ impl Drop for Handle {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Value {
     Bool(bool),
     Int(i64),
