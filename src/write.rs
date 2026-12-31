@@ -1,7 +1,7 @@
 //! Shared write execution and typed TUI preview plans. No terminal I/O.
 use crate::{
-    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names, files,
-    fqn, local_ros, preview, read_live, render, save,
+    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names,
+    files, fqn, local_ros, preview, read_live, render, save,
 };
 use rclrs::*;
 use ros_env::rcl_interfaces::{
@@ -163,12 +163,8 @@ impl Plan {
                         }
                     );
                     save::recheck(&file, &live, &observed.values)?;
-                    let current = discover_shared_names(
-                        &mut executor,
-                        &node,
-                        &local_name,
-                        Duration::ZERO,
-                    )?;
+                    let current =
+                        discover_shared_names(&mut executor, &node, &local_name, Duration::ZERO)?;
                     verify_shared_graph(&graph, &current)?;
                     s.recheck()?;
                     let candidate = result.text.clone();
