@@ -534,22 +534,39 @@ def test_wildcard_save(directory):
         cli("apply", external, TARGET, "-y")
 
     with Terminal(path, TARGET, effective=True) as term:
-        # Whole file Save proposes a new, explicit exact selector, not a
-        # shared edit. Cancel leaves all source bytes and live values intact.
-        preview(term, b"Append exact selector: /apply_test/target",
+        # No exact selector exists. Ordinary Save must not create one.
+        term.press(b"s")
+        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        assert path.read_bytes() == shared and cli("fetch", TARGET) == before
+
+        # A manually defined exact gain is allowed, but the differing shared
+        # label still prevents an all-parameter Save. No parameter is added.
+        partial = shared + (f"{TARGET}:\n  ros__parameters:\n"
+                            '    gain: 4.0 # exact\n').encode()
+        path.write_bytes(partial)
+        refresh(term)
+        term.press(b"s")
+        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        assert path.read_bytes() == partial and cli("fetch", TARGET) == before
+
+        # Provide existing exact definitions for both changed parameters.
+        source = partial + b'    label: "shared" # exact\n'
+        path.write_bytes(source)
+        refresh(term)
+        preview(term, b"Update winning exact selector: /apply_test/target",
                 b"Scope: all effective parameters for this node only")
         term.press(b"n")
         term.wait(b"Node only", b"s: save")
-        assert path.read_bytes() == shared and cli("fetch", TARGET) == before
+        assert path.read_bytes() == source and cli("fetch", TARGET) == before
 
         # A changed source, even a comment, invalidates the frozen candidate.
         preview(term)
-        stale = shared + b"# external comment\n"
+        stale = source + b"# external comment\n"
         path.write_bytes(stale)
         term.press(b"y")
         term.wait(b"YAML source changed", b"file not saved")
         assert path.read_bytes() == stale and cli("fetch", TARGET) == before
-        path.write_bytes(shared)
+        path.write_bytes(source)
         refresh(term)
 
         # A changed ROS value must not be silently saved from stale preview.
@@ -558,15 +575,16 @@ def test_wildcard_save(directory):
         live = cli("fetch", TARGET)
         term.press(b"y")
         term.wait(b"changed during preflight", b"file not saved")
-        assert path.read_bytes() == shared and cli("fetch", TARGET) == live
+        assert path.read_bytes() == source and cli("fetch", TARGET) == live
         refresh(term)
 
-        preview(term, b"Append exact selector: /apply_test/target", b"2.0")
+        preview(term, b"Update winning exact selector: /apply_test/target", b"2.0")
         term.press(b"y")
         term.wait(b"saved 2 parameter(s)")
         term.wait(b"Node only", b"s: save")
-        expected = shared + (f"{TARGET}:\n  ros__parameters:\n"
-                             '    gain: 2.0\n    label: "old"\n').encode()
+        expected = source.replace(b"gain: 4.0 # exact", b"gain: 2.0 # exact").replace(
+            b'label: "shared" # exact', b'label: "old" # exact'
+        )
         assert path.read_bytes() == expected
         assert cli("fetch", TARGET) == live
         assert cli("fetch", sibling) == sibling_before
@@ -587,7 +605,7 @@ def test_wildcard_save(directory):
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"Node only", b"s: save")
-        expected = expected.replace(b"gain: 2.0", b"gain: 3.0")
+        expected = expected.replace(b"gain: 2.0 # exact", b"gain: 3.0 # exact")
         assert path.read_bytes() == expected and cli("fetch", TARGET) == live
         assert cli("compare", path, sibling) == sibling_comparison
 
