@@ -142,12 +142,8 @@ impl Plan {
                     };
                     // The read service can appear before the graph settles. Use a
                     // longer, fresh bounded observation for the shared scope.
-                    graph = discover_names(
-                        &mut executor,
-                        &node,
-                        &local_name,
-                        Duration::from_secs(1),
-                    )?;
+                    graph =
+                        discover_names(&mut executor, &node, &local_name, Duration::from_secs(1))?;
                     let result =
                         preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
                     // Recheck the selected live input and graph before showing the confirmation.
@@ -315,12 +311,8 @@ impl Plan {
             ),
             Source::Save(source) if self.direction == Direction::SaveShared => {
                 let graph = self.shared_graph.ok_or("missing shared graph snapshot")?;
-                let observed = discover_names(
-                    &mut executor,
-                    &node,
-                    &local_name,
-                    Duration::from_secs(1),
-                )?;
+                let observed =
+                    discover_names(&mut executor, &node, &local_name, Duration::from_secs(1))?;
                 let observed_graph = observed;
                 let observed = read_service!(
                     executor,
