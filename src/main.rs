@@ -197,6 +197,10 @@ fn local_ros() -> Result<(Context, Executor, Node, String)> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let local_name = format!("anbai_cli_{}_{now}", std::process::id());
     let node = executor.create_node(local_name.as_str())?;
+    OWNED_ROS_NAMES
+        .lock()
+        .map_err(|_| "local ROS node registry unavailable")?
+        .insert(node.fully_qualified_name());
 
     Ok((context, executor, node, local_name))
 }
