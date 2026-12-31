@@ -87,10 +87,32 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             original = path.read_bytes()
             before = fetch()
             wait_for(b"Node only", b"Effective YAML", b"3.5", b"1.25")
-            press(b"e?")
-            wait_for(b"Keyboard help", b"Effective YAML: node only")
+            press(b"?")
+            wait_for(b"Keyboard help", b"Effective YAML: node only", b"Edit YAML")
             press(b"?")
             wait_for(b"Node only", b"Effective YAML")
+            if target_editor is not None:
+                # Whole-file editor can open without a parameter jump.
+                press(b"e")
+                wait_for(b"Editor closed", b"Effective YAML", b"3.5")
+                assert path.read_bytes() == original and fetch() == before
+                # Existing live-only row has no verified source location.
+                press(b"/\x15bits\r\r")
+                wait_for(b"Details (node only)", b"bits")
+                press(b"e")
+                wait_for(b"Editor closed", b"parameter location unavailable")
+                assert path.read_bytes() == original and fetch() == before
+                # Actual source jump is to /test/* (line 6), not /** (line 3).
+                press(b"/\x15gain\r\r")
+                wait_for(b"Details (node only)", b"Defined by: /test/*", b"3.5")
+                press(b"e")
+                wait_for(b"Editor closed", b"Effective YAML", b"4.5", b"1.25")
+                assert path.read_bytes() == original.replace(b"gain: 3.5", b"gain: 4.5")
+                assert fetch() == before
+                path.write_bytes(original)
+                press(b"r")
+                wait_for(b"Refreshing")
+                wait_for(b"Effective YAML", b"3.5", b"a: apply")
             press(quit_key)
             wait_for(b"\x1b[?1049l")
             assert process.wait(timeout=5) == 0
@@ -105,7 +127,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             press(b"1j ")
             wait_for(b"Node only", b"Effective YAML", b"3.5", b"1.25", b"/test/controller")
             assert "/**" not in screen.text(), screen.text()
-            press(b"3e?")
+            press(b"3?")
             wait_for(b"Keyboard help", b"Effective YAML: node only")
             assert "Apply: File" not in screen.text(), screen.text()
             press(b"?/gain\r\r")
@@ -114,7 +136,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             press(b"v")
             wait_for(b"Details (node only)", b"v: stack", b"Defined by: /test/*",
                      b"Shared selector", b"future nodes")
-            press(b"e\x1b")
+            press(b"\x1b")
             wait_for(b"Node only", b"Effective YAML")
             assert "CONFIRM" not in screen.text(), screen.text()
             assert wildcard.read_bytes() == shared and fetch() == before
@@ -304,7 +326,23 @@ def test():
             "/**:\n  ros__parameters:\n    gain: 2.0\n"
             "/test/*:\n  ros__parameters:\n    gain: 3.5\n"
         )
-        tui(wildcard, b"q", effective_start=True)
+        wildcard_nano = Path(directory) / "wildcard-editor" / "nano"
+        wildcard_nano.parent.mkdir()
+        wildcard_nano.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys, termios\n"
+            "from pathlib import Path\n"
+            "assert termios.tcgetattr(0)[3] & termios.ICANON\n"
+            "assert termios.tcgetattr(0)[3] & termios.ECHO\n"
+            f"assert sys.argv[-1] == {str(wildcard)!r}\n"
+            "if len(sys.argv) == 2:\n"
+            "    sys.exit(0)\n"
+            "assert sys.argv[1] == '+6,11' and len(sys.argv) == 3\n"
+            "path = Path(sys.argv[-1])\n"
+            "path.write_text(path.read_text().replace('gain: 3.5', 'gain: 4.5'))\n"
+        )
+        wildcard_nano.chmod(0o700)
+        tui(wildcard, b"q", effective_start=True, target_editor=wildcard_nano)
         tui(path, b"q", wildcard=wildcard)
         assert fetch() == before
         assert path.read_bytes() == source

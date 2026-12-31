@@ -258,6 +258,7 @@ fn shortcut_line(
     let mut items = vec![
         ("a: apply", direction_style(Direction::Apply)),
         ("s: save", direction_style(Direction::Save)),
+        (if wide { "e: edit" } else { "e" }, Style::default()),
     ];
     if navigation {
         items.push((
@@ -272,7 +273,6 @@ fn shortcut_line(
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
-        (if wide { "e: edit" } else { "e" }, Style::default()),
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
     ]);
@@ -303,7 +303,6 @@ fn shortcut_line(
         }
     }
     if effective {
-        items.retain(|(label, _)| !matches!(*label, "e: edit" | "e"));
         items.insert(0, ("Node only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
@@ -681,7 +680,6 @@ impl App {
             && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
         if let Some(panel) = &mut self.panel {
             if key.code == KeyCode::Char('e')
-                && !self.effective
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && let ReadOnlyPanel::Detail { row, .. } = panel
@@ -814,9 +812,7 @@ impl App {
                 return Action::Refresh;
             }
             KeyCode::Char('e')
-                if !self.effective
-                    && key.kind == KeyEventKind::Press
-                    && key.modifiers == KeyModifiers::NONE =>
+                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
             {
                 return Action::Edit;
             }
@@ -1156,11 +1152,7 @@ impl App {
     }
 
     fn recovery_hint(&self) -> &'static str {
-        if self.effective {
-            "r: refresh | 1/2/3: panel | Tab | q: quit | ?: help"
-        } else {
-            "r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"
-        }
+        "r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"
     }
 
     fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
@@ -1288,7 +1280,7 @@ a in details: apply this parameter only.\n\
 s        Save to the selected node only; never edit shared definitions.\n\
 s in details: save this parameter only.\n\
 S in shared parameter details: edit the shared selector after impact review.\n\
-Editor disabled for wildcard files.\n\
+e        Edit YAML / jump to the current winning definition.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
@@ -1437,31 +1429,13 @@ fn render_detail(
             .is_some_and(|selector| !crate::valid_fqn(selector));
     let controls = if shared_edit {
         if columns_available && prefer_columns {
-            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll | v: stack"
+            "a: apply this | s: save this | S: save shared | e: edit | Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
-            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll | v: side by side"
+            "a: apply this | s: save this | S: save shared | e: edit | Esc: close | j/k: scroll | v: side by side"
         } else if area.width >= 75 {
-            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll"
+            "a: apply this | s: save this | S: save shared | e: edit | Esc: close"
         } else {
-            "a/s:node S:shared Esc:close"
-        }
-    } else if effective && row.status == Status::Different {
-        if columns_available && prefer_columns {
-            "a: apply this | s: save this | Esc: close | j/k: scroll | v: stack"
-        } else if columns_available {
-            "a: apply this | s: save this | Esc: close | j/k: scroll | v: side by side"
-        } else if area.width >= 65 {
-            "a: apply this | s: save this | Esc: close | j/k: scroll"
-        } else {
-            "a/s:sync this Esc:close"
-        }
-    } else if effective {
-        if columns_available && prefer_columns {
-            "Esc: close | j/k: scroll | v: stack"
-        } else if columns_available {
-            "Esc: close | j/k: scroll | v: side by side"
-        } else {
-            "Esc: close | j/k: scroll"
+            "a/s:node S:shared e:edit Esc:close"
         }
     } else if row.status == Status::Different {
         match (columns_available, prefer_columns, area.width) {
@@ -2576,15 +2550,12 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
         match session {
             Ok(SessionExit::Quit) => break Ok(()),
             Ok(SessionExit::Edit(parameter)) => {
-                editor_notice = Some(match preview::node_selection(workspace.path()) {
-                    Ok((_, false)) => open_editor(
-                        workspace.path(),
-                        parameter
-                            .as_deref()
-                            .map(|name| (workspace.target.as_str(), name)),
-                    ),
-                    _ => "Editor not opened: YAML mode unavailable or effective; refresh".into(),
-                });
+                editor_notice = Some(open_editor(
+                    workspace.path(),
+                    parameter
+                        .as_deref()
+                        .map(|name| (workspace.target.as_str(), name)),
+                ));
             }
             Err(error) => break Err(error),
         }
@@ -2722,7 +2693,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_snapshot_allows_sync_but_not_editor() {
+    fn effective_snapshot_allows_sync_and_editor() {
         let mut app = App::new();
         finish(
             &mut app,
@@ -2736,13 +2707,16 @@ mod tests {
                 screen.contains("a: apply") && screen.contains("s: save"),
                 "{screen}"
             );
-            assert!(!screen.contains("e: edit"), "{screen}");
+            if width >= 80 {
+                assert!(screen.contains("e: edit"), "{screen}");
+            }
         }
-        assert!(app.handle(press('e')) == Action::None);
+        assert!(app.handle(press('e')) == Action::Edit);
         assert!(app.handle(press('a')) == Action::Prepare(Direction::Apply, Scope::All));
         assert!(app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::All));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
-        assert!(app.handle(press('e')) == Action::None);
+        assert!(app.handle(press('e')) == Action::EditParameter("gain".into()));
+        assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
         let details = display(&mut app, 110, 24);
         assert!(
             details.contains("Details (node only)") && details.contains("Effective YAML"),
@@ -2751,7 +2725,7 @@ mod tests {
         assert!(
             details.contains("apply this")
                 && details.contains("save this")
-                && !details.contains("e: edit"),
+                && details.contains("e: edit"),
             "{details}"
         );
         assert!(
