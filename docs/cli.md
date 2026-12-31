@@ -216,7 +216,8 @@ to refer to the previous inode. No autosync, watcher, crash-recovery, multi-file
 anbai save robot.yaml /robot/controller --parameter gain --shared-selector '/robot/*' --dry-run
 ```
 
-Ordinary Save updates only existing, winning exact definitions. If a changed
+Ordinary CLI Save updates only existing, winning exact definitions (unlike the
+TUI bulk Save, which explicitly skips shared parameters). If a changed
 parameter has a shared origin, ordinary Save rejects the entire plan without
 adding a new selector or key. Select a single exact-winning parameter with
 `--parameter NAME` if appropriate.
