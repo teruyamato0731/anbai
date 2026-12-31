@@ -178,7 +178,7 @@ class Terminal:
     def __enter__(self):
         try:
             self.wait(b"All parameters", b"a: apply",
-                      b"Apply only" if self.effective else b"s: save")
+                      b"Node only" if self.effective else b"s: save")
             return self
         except BaseException:
             if self.process.poll() is None:
@@ -406,7 +406,7 @@ def test_wildcard(directory):
     def refresh(term):
         term.press(b"r")
         term.wait(b"Refreshing")
-        term.wait(b"Apply only", b"Effective YAML", b"a: apply")
+        term.wait(b"Node only", b"Effective YAML", b"a: apply")
 
     def preview(term, *extra):
         term.press(b"a")
@@ -415,15 +415,15 @@ def test_wildcard(directory):
                   b"No YAML changes; other nodes unchanged.", *extra)
 
     with Terminal(path, TARGET, effective=True) as term:
-        # Save and editor do not enter any write/launch flow.
-        term.press(b"se?")
-        term.wait(b"Effective YAML: apply only", b"Save and editor are disabled")
+        # Editor remains disabled for wildcard files.
+        term.press(b"e?")
+        term.wait(b"Effective YAML: node only", b"Editor disabled for wildcard files")
         term.press(b"?")
-        term.wait(b"Apply only", b"a: apply")
+        term.wait(b"Node only", b"a: apply")
         preview(term, b"Scope: all effective parameters for this node only",
                 b"gain", b"label", b"5.0")
         term.press(b"n")
-        term.wait(b"Apply only", b"a: apply")
+        term.wait(b"Node only", b"a: apply")
         assert cli("fetch", TARGET) == before
 
         # Changed mode before preflight blocks both directions until refresh.
@@ -448,12 +448,12 @@ def test_wildcard(directory):
         term.press(b"/gain\r")
         term.wait(b"Find: /gain")
         term.press(b"\r")
-        term.wait(b"Details (apply only)", b"a: apply this", b"gain",
+        term.wait(b"Details (node only)", b"a: apply this", b"gain",
                   b"Defined by: /apply_test/target")
         preview(term, b'Scope: parameter "gain" only', b"5.0")
         term.press(b"y")
         term.wait(b"applied 1 parameter(s)", b"verified 1 file parameter(s)")
-        term.wait(b"Apply only", b"a: apply")
+        term.wait(b"Node only", b"a: apply")
         applied = cli("fetch", TARGET)
         assert applied == before.replace('"gain"\tdouble\t1.0', '"gain"\tdouble\t5.0')
         assert applied != before
@@ -463,7 +463,7 @@ def test_wildcard(directory):
         preview(term, b"Scope: all effective parameters for this node only", b"label")
         term.press(b"y")
         term.wait(b"applied 1 parameter(s)", b"verified 2 file parameter(s)")
-        term.wait(b"Apply only", b"a: apply")
+        term.wait(b"Node only", b"a: apply")
         applied = cli("fetch", TARGET)
         assert '"label"\tstring\t"shared"' in applied
         assert '"gain"\tdouble\t5.0' in applied
@@ -505,10 +505,108 @@ def test_wildcard(directory):
         assert cli("fetch", sibling) == sibling_before and path.read_bytes() == shared
 
 
+def test_wildcard_save(directory):
+    path = directory / "shared.yaml"
+    external = directory / "live.yaml"
+    sibling = "/apply_test/sibling"
+    shared = (b"/apply_test/*:\n  ros__parameters:\n"
+              b"    gain: 4.0 # shared comment\n"
+              b'    label: "shared"\n')
+    path.write_bytes(shared)
+    sibling_before = cli("fetch", sibling)
+    sibling_comparison = cli("compare", path, sibling)
+    before = cli("fetch", TARGET)
+
+    def refresh(term):
+        term.press(b"r")
+        term.wait(b"Refreshing")
+        term.wait(b"Node only", b"Effective YAML", b"s: save")
+
+    def preview(term, *extra):
+        term.press(b"s")
+        term.wait(b"CONFIRM Save: Effective YAML <- Live ROS",
+                  b"selected live node: /apply_test/target",
+                  b"Shared definitions unchanged", b"No live ROS writes", *extra)
+
+    def change_gain(gain):
+        external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: {gain}.0\n")
+        cli("apply", external, TARGET, "-y")
+
+    with Terminal(path, TARGET, effective=True) as term:
+        # Whole file Save proposes a new, explicit exact selector, not a
+        # shared edit. Cancel leaves all source bytes and live values intact.
+        preview(term, b"Append exact selector: /apply_test/target",
+                b"Scope: all effective parameters for this node only")
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
+        assert path.read_bytes() == shared and cli("fetch", TARGET) == before
+
+        # A changed source, even a comment, invalidates the frozen candidate.
+        preview(term)
+        stale = shared + b"# external comment\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"file not saved")
+        assert path.read_bytes() == stale and cli("fetch", TARGET) == before
+        path.write_bytes(shared)
+        refresh(term)
+
+        # A changed ROS value must not be silently saved from stale preview.
+        preview(term)
+        change_gain(2)
+        live = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"file not saved")
+        assert path.read_bytes() == shared and cli("fetch", TARGET) == live
+        refresh(term)
+
+        preview(term, b"Append exact selector: /apply_test/target", b"2.0")
+        term.press(b"y")
+        term.wait(b"saved 2 parameter(s)")
+        term.wait(b"Node only", b"s: save")
+        expected = shared + (f"{TARGET}:\n  ros__parameters:\n"
+                             '    gain: 2.0\n    label: "old"\n').encode()
+        assert path.read_bytes() == expected
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", sibling) == sibling_before
+        assert cli("compare", path, sibling) == sibling_comparison
+
+        # A later winning exact value is edited in place, preserving the
+        # existing shared section, comments, and other exact parameters.
+        change_gain(3)
+        live = cli("fetch", TARGET)
+        refresh(term)
+        term.press(b"/gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"s: save this",
+                  b"Defined by: /apply_test/target")
+        preview(term, b"Update winning exact selector: /apply_test/target",
+                b'Scope: parameter "gain" only')
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"Node only", b"s: save")
+        expected = expected.replace(b"gain: 2.0", b"gain: 3.0")
+        assert path.read_bytes() == expected and cli("fetch", TARGET) == live
+        assert cli("compare", path, sibling) == sibling_comparison
+
+        # Existing exact selector shadowed by a later wildcard: do not
+        # duplicate, reorder or edit the shared source.
+        shadowed = (f"{TARGET}:\n  ros__parameters:\n    gain: 1.0\n".encode()
+                    + shared)
+        path.write_bytes(shadowed)
+        refresh(term)
+        term.press(b"s")
+        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
+        assert cli("fetch", sibling) == sibling_before
+
+
 if __name__ == "__main__":
     # Separate runs give the exact and wildcard scenarios fresh fixtures.
     wildcard_only = sys.argv[1:] == ["--wildcard"]
-    assert not sys.argv[1:] or wildcard_only, sys.argv
+    wildcard_save = sys.argv[1:] == ["--wildcard-save"]
+    assert not sys.argv[1:] or wildcard_only or wildcard_save, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -524,12 +622,18 @@ if __name__ == "__main__":
                 raise AssertionError("fixture startup timed out")
             if wildcard_only:
                 test_wildcard(directory)
+            elif wildcard_save:
+                test_wildcard_save(directory)
             else:
                 test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            assert transcript.count(b"TARGET_SET_ENTERED") == (4 if wildcard_only else 5), transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only else 1), transcript
-            print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")
+            expected_sets = 2 if wildcard_save else 4 if wildcard_only else 5
+            assert transcript.count(b"TARGET_SET_ENTERED") == expected_sets, transcript
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save else 1), transcript
+            if wildcard_save:
+                print("ANBAI_TUI_WILDCARD_SAVE_PASS")
+            else:
+                print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")
         finally:
             fixture.kill()
             fixture.wait()

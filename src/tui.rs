@@ -302,8 +302,8 @@ fn shortcut_line(
         }
     }
     if effective {
-        items.retain(|(label, _)| !matches!(*label, "s: save" | "e: edit" | "e"));
-        items.insert(0, ("Apply only", Style::default().fg(Color::Yellow)));
+        items.retain(|(label, _)| !matches!(*label, "e: edit" | "e"));
+        items.insert(0, ("Node only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
     let mut used = 0;
@@ -691,7 +691,6 @@ impl App {
                 return Action::EditParameter(name);
             }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
-                && (!self.effective || key.code == KeyCode::Char('a'))
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && self.has_snapshot
@@ -802,8 +801,7 @@ impl App {
                 return Action::Edit;
             }
             KeyCode::Char('a') | KeyCode::Char('s')
-                if (!self.effective || key.code == KeyCode::Char('a'))
-                    && key.kind == KeyEventKind::Press
+                if key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
                     && self.busy.is_none()
                     && self.has_snapshot
@@ -841,7 +839,7 @@ impl App {
             frame.render_widget(
                 Paragraph::new(format!(
                     "{}{target} | {}",
-                    if self.effective { "Apply only | " } else { "" },
+                    if self.effective { "Node only | " } else { "" },
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
@@ -1006,7 +1004,7 @@ impl App {
                     format!(
                         "{}{}{filter} ({}) | {target} <-> {path:?}",
                         if self.show_target { "[3]─" } else { "" },
-                        if self.effective { "Apply only | " } else { "" },
+                        if self.effective { "Node only | " } else { "" },
                         entries.len()
                     ),
                     if self.parameter_focus {
@@ -1262,10 +1260,12 @@ Status symbols:\n\
 ↓  Live only";
 
 const HELP_EFFECTIVE: &str = "\
-Effective YAML: apply only\n\
+Effective YAML: node only\n\
 a        Apply all effective values to the selected node only.\n\
 a in details: apply this parameter only.\n\
-No YAML changes; Save and editor are disabled.\n\
+s        Save to the selected node only; never edit shared definitions.\n\
+s in details: save this parameter only.\n\
+Editor disabled for wildcard files.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
@@ -1408,13 +1408,13 @@ fn render_detail(
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
     let controls = if effective && row.status == Status::Different {
         if columns_available && prefer_columns {
-            "a: apply this | Esc: close | j/k: scroll | v: stack"
+            "a: apply this | s: save this | Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
-            "a: apply this | Esc: close | j/k: scroll | v: side by side"
-        } else if area.width >= 50 {
-            "a: apply this | Esc: close | j/k: scroll"
+            "a: apply this | s: save this | Esc: close | j/k: scroll | v: side by side"
+        } else if area.width >= 65 {
+            "a: apply this | s: save this | Esc: close | j/k: scroll"
         } else {
-            "a:apply this Esc:close"
+            "a/s:sync this Esc:close"
         }
     } else if effective {
         if columns_available && prefer_columns {
@@ -1455,7 +1455,7 @@ fn render_detail(
         render_read_only_panel(
             frame,
             if effective {
-                "Details (apply only)"
+                "Details (node only)"
             } else {
                 "Parameter details"
             },
@@ -1485,7 +1485,7 @@ fn render_detail_columns(
     let (marker, style) = status_marker(row.status);
     frame.render_widget(
         Paragraph::new(if effective {
-            "Details (apply only)"
+            "Details (node only)"
         } else {
             "Parameter details"
         })
@@ -1613,10 +1613,14 @@ fn render_plan(
         } else {
             ("Effective YAML", "Live ROS")
         };
+        let (action, arrow) = match direction {
+            Direction::Apply => ("CONFIRM Apply: ", " -> "),
+            Direction::Save => ("CONFIRM Save: ", " <- "),
+        };
         Line::from(vec![
-            Span::styled("CONFIRM Apply: ", direction_style(direction)),
+            Span::styled(action, direction_style(direction)),
             Span::styled(file, Style::default().fg(FILE_COLOR)),
-            Span::raw(" -> "),
+            Span::raw(arrow),
             Span::styled(live, Style::default().fg(LIVE_COLOR)),
             Span::raw(format!(" ({count})")),
         ])
@@ -1717,10 +1721,6 @@ fn start_work(
     scope: Scope,
 ) {
     if pending.is_some() {
-        return;
-    }
-    if app.effective && job == Job::Prepare(Direction::Save) {
-        app.notice = Some("Save is disabled for Effective YAML".into());
         return;
     }
     if job == Job::Execute
@@ -2644,7 +2644,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_snapshot_allows_only_apply_shortcuts() {
+    fn effective_snapshot_allows_sync_but_not_editor() {
         let mut app = App::new();
         finish(
             &mut app,
@@ -2653,29 +2653,26 @@ mod tests {
         let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         for (width, height) in [(110, 24), (32, 8)] {
             let screen = display(&mut app, width, height);
-            assert!(screen.contains("Apply only"), "{screen}");
+            assert!(screen.contains("Node only"), "{screen}");
             assert!(
-                screen.contains("a: apply") && !screen.contains("s: save"),
+                screen.contains("a: apply") && screen.contains("s: save"),
                 "{screen}"
             );
             assert!(!screen.contains("e: edit"), "{screen}");
         }
-        for key in ['s', 'e'] {
-            assert!(app.handle(press(key)) == Action::None);
-        }
+        assert!(app.handle(press('e')) == Action::None);
         assert!(app.handle(press('a')) == Action::Prepare(Direction::Apply, Scope::All));
+        assert!(app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::All));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
-        for key in ['s', 'e'] {
-            assert!(app.handle(press(key)) == Action::None);
-        }
+        assert!(app.handle(press('e')) == Action::None);
         let details = display(&mut app, 110, 24);
         assert!(
-            details.contains("Details (apply only)") && details.contains("Effective YAML"),
+            details.contains("Details (node only)") && details.contains("Effective YAML"),
             "{details}"
         );
         assert!(
             details.contains("apply this")
-                && !details.contains("save this")
+                && details.contains("save this")
                 && !details.contains("e: edit"),
             "{details}"
         );
@@ -2685,20 +2682,10 @@ mod tests {
         );
         app.handle(press('?'));
         let help = display(&mut app, 110, 24);
-        assert!(help.contains("Effective YAML: apply only"), "{help}");
+        assert!(help.contains("Effective YAML: node only"), "{help}");
         assert!(!help.contains("Apply: File"), "{help}");
         app.handle(press('?'));
-        let mut worker = None;
-        start_work(
-            &mut app,
-            &mut worker,
-            Job::Prepare(Direction::Save),
-            Path::new("unused"),
-            "/node",
-            None,
-            Scope::All,
-        );
-        assert!(worker.is_none());
+        assert!(app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::All));
         finish(
             &mut app,
             Output::Refreshed(Ok((vec![entry("gain", Status::Different)], false))),

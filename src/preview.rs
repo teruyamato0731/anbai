@@ -805,6 +805,155 @@ fn collect_edits(
     Ok(())
 }
 
+// Generate canonical tokens only for a new, concrete override. Existing
+// source locations are edited through collect_edits, never reserialized.
+fn override_token(value: &Value) -> Result<String> {
+    let scalar = |value: &Value| {
+        save_token(
+            value,
+            if matches!(value, Value::String(_)) {
+                ScalarStyle::DoubleQuoted
+            } else {
+                ScalarStyle::Plain
+            },
+        )
+    };
+    match value {
+        Value::Array(kind, members) if matches!(*kind, 6..=9) && !members.is_empty() => {
+            let tokens = members.iter().map(scalar).collect::<Result<Vec<_>>>()?;
+            Ok(format!("[{}]", tokens.join(", ")))
+        }
+        _ => scalar(value),
+    }
+}
+
+fn typed_selectors(path: &Path, origins: &Origins) -> Result<Values> {
+    origins
+        .iter()
+        .map(|(selector, names)| {
+            let values = native::read_selector(path, selector)?;
+            if !names.keys().eq(values.keys()) {
+                return Err("source and ROS parameter names disagree".into());
+            }
+            Ok((selector.clone(), values))
+        })
+        .collect()
+}
+
+// Save only to a concrete selector. A winning exact value can be edited
+// in place. If no exact selector exists, append one after all shared
+// definitions. Never edit or reorder a wildcard declaration, or create a
+// duplicate exact selector when an existing one is shadowed.
+pub(super) fn save_effective_candidate(
+    source: &str,
+    target: &str,
+    changes: &[Parameter],
+) -> Result<(String, bool)> {
+    if !valid_fqn(target) {
+        return Err("Save requires a concrete fully qualified node name".into());
+    }
+    let (before_origins, mut expected_order) = ordered_selector_origins(source, true)?;
+    if !before_origins.keys().any(|key| !valid_fqn(key)) {
+        return Err("expected a wildcard source".into());
+    }
+    let (mut expected_effective, winners) = read_effective_text_impl(source, target, true)?;
+    if !expected_effective.keys().eq(winners.keys()) {
+        return Err("Effective YAML source attribution is unknown; file not saved".into());
+    }
+    if changes.is_empty() {
+        return Ok((source.to_owned(), false));
+    }
+    let scratch = Scratch::new()?;
+    let before = scratch.0.join("before.yaml");
+    let after = scratch.0.join("after.yaml");
+    fs::write(&before, source)?;
+    let mut expected = typed_selectors(&before, &before_origins)?;
+    let append = !before_origins.contains_key(target);
+    let mut additions = BTreeMap::new();
+    let mut edits = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for change in changes {
+        let name = &change.name;
+        if !seen.insert(name) || !parameter_key(name) {
+            return Err("duplicate or unsupported save parameter; file not saved".into());
+        }
+        let old = expected_effective.get(name).ok_or("missing effective value")?;
+        let new = save_value(&change.value)?;
+        let same_type = match (old, &new) {
+            (Value::Array(old_kind, _), Value::Array(new_kind, _)) => old_kind == new_kind,
+            _ => old.scalar_type().is_some() && old.scalar_type() == new.scalar_type(),
+        };
+        if old == &new || !same_type {
+            return Err("invalid save edit type or unchanged value".into());
+        }
+        if append {
+            additions.insert(name.clone(), new.clone());
+        } else {
+            if winners.get(name).is_none_or(|winner| winner != target) {
+                return Err(format!(
+                    "parameter {name:?} is defined by a shared selector and an exact selector already exists; file not saved"
+                )
+                .into());
+            }
+            let location = before_origins[target]
+                .get(name)
+                .ok_or("missing exact source origin")?;
+            collect_edits(source, location, old, &new, &mut edits)?;
+            expected
+                .get_mut(target)
+                .ok_or("missing exact selector")?
+                .insert(name.clone(), new.clone());
+        }
+        expected_effective.insert(name.clone(), new);
+    }
+
+    let candidate = if append {
+        let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        let mut candidate = source.to_owned();
+        if !candidate.ends_with('\n') {
+            candidate.push_str(newline);
+        }
+        candidate.push_str(target);
+        candidate.push(':');
+        candidate.push_str(newline);
+        candidate.push_str("  ros__parameters:");
+        candidate.push_str(newline);
+        for (name, value) in &additions {
+            candidate.push_str("    ");
+            candidate.push_str(name);
+            candidate.push_str(": ");
+            candidate.push_str(&override_token(value)?);
+            candidate.push_str(newline);
+            if candidate.len() > MAX_BYTES {
+                return Err("candidate too large".into());
+            }
+        }
+        expected_order.push(target.to_owned());
+        expected.insert(target.to_owned(), additions);
+        candidate
+    } else {
+        replace_many(source, edits)?
+    };
+    let (after_origins, after_order) = ordered_selector_origins(&candidate, true)?;
+    fs::write(&after, &candidate)?;
+    // The entire ordered, typed selector map is preserved except for the
+    // named concrete target. This protects even future/non-running nodes.
+    if after_order != expected_order || typed_selectors(&after, &after_origins)? != expected {
+        return Err("candidate selector map differs from intended values; file not saved".into());
+    }
+    let (effective, after_winners) = read_effective_text_impl(&candidate, target, true)?;
+    if effective != expected_effective
+        || !effective.keys().eq(after_winners.keys())
+        || changes
+            .iter()
+            .any(|change| after_winners.get(&change.name).is_none_or(|winner| winner != target))
+    {
+        return Err("candidate effective values differ from intended values; file not saved".into());
+    }
+    Ok((candidate, append))
+}
+
 pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) -> Result<String> {
     let before_origins = origins(source)?;
     let locations = before_origins
@@ -907,6 +1056,98 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn double_change(name: &str, value: f64) -> Parameter {
+        Parameter {
+            name: name.into(),
+            value: ParameterValue {
+                type_: 3,
+                double_value: value,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn effective_save_appends_only_unique_exact_override() {
+        let source = "/robot/**:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7";
+        let (candidate, append) = save_effective_candidate(
+            source,
+            "/robot/controller",
+            &[double_change("gain", 2.0)],
+        )
+        .unwrap();
+        assert!(append);
+        assert_eq!(
+            candidate,
+            format!("{source}\n/robot/controller:\n  ros__parameters:\n    gain: 2.0\n")
+        );
+        let old = read_effective_text(source, "/robot/sibling").unwrap();
+        assert_eq!(
+            read_effective_text(&candidate, "/robot/sibling").unwrap(),
+            old
+        );
+        assert_eq!(
+            read_effective_text(&candidate, "/robot/controller").unwrap(),
+            BTreeMap::from([
+                ("gain".into(), Value::Double(2.0_f64.to_bits())),
+                ("other".into(), Value::Int(7)),
+            ])
+        );
+        let (updated, append) = save_effective_candidate(
+            &candidate,
+            "/robot/controller",
+            &[double_change("gain", 3.0)],
+        )
+        .unwrap();
+        assert!(!append);
+        assert_eq!(updated, candidate.replace("gain: 2.0", "gain: 3.0"));
+    }
+
+    #[test]
+    fn effective_save_refuses_shadowed_existing_exact_and_bad_type() {
+        let shared = "/robot/**:\n  ros__parameters:\n    gain: 1.0\n";
+        let shadowed = format!("/robot/controller:\n  ros__parameters:\n    gain: 4.0\n{shared}");
+        assert!(
+            save_effective_candidate(
+                &shadowed,
+                "/robot/controller",
+                &[double_change("gain", 2.0)],
+            )
+            .is_err()
+        );
+        let missing = format!("{shared}/robot/controller:\n  ros__parameters:\n    other: 4\n");
+        assert!(
+            save_effective_candidate(&missing, "/robot/controller", &[double_change("gain", 2.0)])
+                .is_err()
+        );
+        assert!(
+            save_effective_candidate(
+                shared,
+                "/robot/*",
+                &[double_change("gain", 2.0)],
+            )
+            .is_err()
+        );
+        let wrong_type = Parameter {
+            name: "gain".into(),
+            value: ParameterValue {
+                type_: 2,
+                integer_value: 2,
+                ..Default::default()
+            },
+        };
+        assert!(save_effective_candidate(shared, "/robot/controller", &[wrong_type]).is_err());
+        let duplicate = format!("{shared}{shared}");
+        assert!(
+            save_effective_candidate(
+                &duplicate,
+                "/robot/controller",
+                &[double_change("gain", 2.0)],
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn wildcard_provenance_uses_native_precedence_and_typed_source() {

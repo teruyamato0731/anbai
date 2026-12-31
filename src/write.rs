@@ -81,9 +81,6 @@ impl Plan {
         scope: Scope,
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
-        if expected_effective && direction == Direction::Save {
-            return Err("Save is disabled for Effective YAML".into());
-        }
         let source = match direction {
             Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
             Direction::Save => Source::Save(files::Source::open(path)?),
@@ -117,22 +114,42 @@ impl Plan {
         // Save still validates the entire candidate YAML typed map and source bytes.
         let file = scope.file_parameters(file)?;
         if effective && file.keys().any(|name| !origins.contains_key(name)) {
-            return Err("Effective YAML source attribution is unknown; no apply".into());
+            return Err("Effective YAML source attribution is unknown; no write".into());
         }
-        let (changes, candidate, original) = match &source {
-            Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
+        let (changes, candidate, original, append) = match &source {
+            Source::Apply(_) => (apply::plan(&file, &live)?, None, &live, false),
             Source::Save(s) => {
                 let changes = save::plan(&file, &live)?;
-                let candidate = preview::save_candidate(s.text(), target, &changes)?;
-                (changes, Some(candidate), &file)
+                let (candidate, append) = if effective {
+                    preview::save_effective_candidate(s.text(), target, &changes)?
+                } else {
+                    (preview::save_candidate(s.text(), target, &changes)?, false)
+                };
+                (changes, Some(candidate), &file, append)
             }
         };
         let mut description = String::new();
         if effective {
-            writeln!(
-                &mut description,
-                "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
-            )?;
+            if direction == Direction::Apply {
+                writeln!(
+                    &mut description,
+                    "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
+                )?;
+            } else {
+                writeln!(
+                    &mut description,
+                    "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
+                )?;
+                if append {
+                    writeln!(&mut description, "Append exact selector: {target}")?;
+                } else {
+                    writeln!(&mut description, "Update winning exact selector: {target}")?;
+                }
+                writeln!(
+                    &mut description,
+                    "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
+                )?;
+            }
             if scope == Scope::All {
                 writeln!(
                     &mut description,
@@ -143,7 +160,7 @@ impl Plan {
         if let Scope::Parameter(name) = &scope {
             writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
         }
-        if direction == Direction::Save && save::has_resize(&file, &changes) {
+        if direction == Direction::Save && !append && save::has_resize(&file, &changes) {
             writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
         }
         for change in &changes {

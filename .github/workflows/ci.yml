@@ -158,6 +158,14 @@ jobs:
             -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
             "$ROS_IMAGE" timeout --kill-after=5 160 python3 /tests/tui_write.py --wildcard
 
+      - name: Verify effective YAML Save preserves shared definitions
+        if: matrix.suite == 'tui-write'
+        run: |
+          docker run --rm --network none -e ROS_DOMAIN_ID=89 \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -v "$RUNNER_TEMP/anbai:/anbai:ro" -v "$PWD/tests:/tests:ro" \
+            "$ROS_IMAGE" timeout --kill-after=5 160 python3 /tests/tui_write.py --wildcard-save
+
       - name: Verify the user-facing disposable demo
         if: matrix.suite == 'read'
         run: |

@@ -86,11 +86,11 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
         if effective_start:
             original = path.read_bytes()
             before = fetch()
-            wait_for(b"Apply only", b"Effective YAML", b"3.5", b"1.25")
-            press(b"se?")
-            wait_for(b"Keyboard help", b"Effective YAML: apply only")
+            wait_for(b"Node only", b"Effective YAML", b"3.5", b"1.25")
+            press(b"e?")
+            wait_for(b"Keyboard help", b"Effective YAML: node only")
             press(b"?")
-            wait_for(b"Apply only", b"Effective YAML")
+            wait_for(b"Node only", b"Effective YAML")
             press(quit_key)
             wait_for(b"\x1b[?1049l")
             assert process.wait(timeout=5) == 0
@@ -103,19 +103,19 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             before = fetch()
             wait_for(b"All parameters", b"a: apply", b"s: save")
             press(b"1j ")
-            wait_for(b"Apply only", b"Effective YAML", b"3.5", b"1.25", b"/test/controller")
+            wait_for(b"Node only", b"Effective YAML", b"3.5", b"1.25", b"/test/controller")
             assert "/**" not in screen.text(), screen.text()
-            press(b"3se?")
-            wait_for(b"Keyboard help", b"Effective YAML: apply only")
+            press(b"3e?")
+            wait_for(b"Keyboard help", b"Effective YAML: node only")
             assert "Apply: File" not in screen.text(), screen.text()
             press(b"?/gain\r\r")
-            wait_for(b"Details (apply only)", b"Effective YAML (double)", b"3.5",
+            wait_for(b"Details (node only)", b"Effective YAML (double)", b"3.5",
                      b"Defined by: /test/*", b"Shared selector", b"future nodes")
             press(b"v")
-            wait_for(b"Details (apply only)", b"v: stack", b"Defined by: /test/*",
+            wait_for(b"Details (node only)", b"v: stack", b"Defined by: /test/*",
                      b"Shared selector", b"future nodes")
-            press(b"se\x1b")
-            wait_for(b"Apply only", b"Effective YAML")
+            press(b"e\x1b")
+            wait_for(b"Node only", b"Effective YAML")
             assert "CONFIRM" not in screen.text(), screen.text()
             assert wildcard.read_bytes() == shared and fetch() == before
             press(b"1k ")
@@ -124,7 +124,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"Space: select", b"100.0", b"99.0")
             press(b"j ")
             wait_for(b"a: apply", b"s: save", b"1.0", b"1.25")
-            assert "Apply only" not in screen.text(), screen.text()
+            assert "Node only" not in screen.text(), screen.text()
             press(quit_key)
             wait_for(b"\x1b[?1049l")
             assert process.wait(timeout=5) == 0
@@ -224,12 +224,12 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             shared = b"/**:\n  ros__parameters:\n    gain: 2.5\n"
             path.write_bytes(shared)
             press(b"r")
-            wait_for(b"Apply only", b"Effective YAML", b"2.5", b"1.25")
-            assert "s: save" not in screen.text(), screen.text()
-            press(b"se?")
-            wait_for(b"Keyboard help", b"Effective YAML: apply only")
+            wait_for(b"Node only", b"Effective YAML", b"2.5", b"1.25")
+            assert "s: save" in screen.text(), screen.text()
+            press(b"e?")
+            wait_for(b"Keyboard help", b"Effective YAML: node only")
             press(b"?")
-            wait_for(b"Apply only", b"Effective YAML")
+            wait_for(b"Node only", b"Effective YAML")
             assert path.read_bytes() == shared and fetch() == live
             invalid = b"/test/n*:\n  ros__parameters:\n    gain: 3.5\n"
             path.write_bytes(invalid)

@@ -43,7 +43,7 @@ separate target. Optional `--node` selects the initial node in the first file.
 Selecting a file reads its exact YAML node names, not the live graph. Changing the pair
 discards the previous snapshot and reads the new target without writing.
 
-## Wildcard selectors (Apply only)
+## Wildcard selectors (Node only)
 
 Use the ordinary TUI command with a concrete node name, even if that node
 does not have an exact selector in the file:
@@ -54,7 +54,7 @@ anbai tui --file robot.yaml --file shared.yaml --node /robot/controller
 ```
 
 When the file includes ROS wildcard selectors, the TUI automatically shows
-**Effective YAML** and marks the comparison **Apply only**. It uses the same
+**Effective YAML** and marks the comparison **Node only**. It uses the same
 rclcpp resolution as the CLI [compare](cli.md#compare-yaml-with-a-live-node)
 command, including declaration order and later overrides.
 Parameter details show **Defined by** with the last contributing selector,
@@ -76,9 +76,31 @@ different parameter. Confirm the named live target and scope; the query does
 not narrow the all-parameter scope. Apply uses the same typed atomic request
 and source/live rechecks as exact-only files. A changed file mode or unknown
 source attribution rejects the plan. The YAML is never changed and no request
-is sent to other nodes. Save and editor shortcuts remain disabled for the
-entire wildcard file, including exact-selector parameters, to avoid ambiguous
-source edits. The CLI Apply/Save/Preview exact-only subset is unchanged.
+is sent to other nodes.
+
+Save (`s`) is the opposite direction: save the live values for the chosen
+concrete node, **never** a shared definition. The confirmation explicitly names
+the selected node, the before/after values, and whether it will:
+
+- edit the winning exact selector in place, preserving unrelated source bytes; or
+- append a new, unique exact selector after the wildcard declarations when
+  no exact selector for the concrete node exists. Only changed parameters
+  are written into the new block.
+
+If the target already has an exact selector but a changed parameter is won
+by a shared selector, Save refuses rather than adding duplicate selectors,
+reordering declarations, or changing the shared value. Select an exact-winning
+parameter in the detail view to save it individually; an all-parameter plan
+fails as a whole if any changed parameter is unsupported. Use the editor
+outside anbai for more complex restructuring.
+
+The entire typed selector map and selector order are validated for the
+candidate, followed by native effective resolution and attribution for the
+target. The existing source identity/byte and live rechecks, atomic replacement,
+and confirmation apply. Shared definitions, other nodes' effective values,
+and live ROS parameters remain unchanged. The external editor shortcut
+remains disabled for wildcard files. Explicit shared-definition editing is
+not supported. The CLI Apply/Save/Preview exact-only subset is unchanged.
 
 ## Parameter comparison
 
