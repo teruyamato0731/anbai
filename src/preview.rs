@@ -901,11 +901,14 @@ pub(super) fn save_shared_candidate(
     if !valid_fqn(target) || !selector::valid_selector(shared) || valid_fqn(shared) {
         return Err("shared Save requires a concrete node and a wildcard selector".into());
     }
-    if nodes.len() > 128
-        || !nodes.windows(2).all(|pair| pair[0] < pair[1])
-        || !nodes.iter().any(|node| node == target)
-    {
-        return Err("graph is ambiguous or exceeds 128 visible nodes; file not saved".into());
+    if nodes.len() > 128 {
+        return Err("graph exceeds 128 visible nodes; file not saved".into());
+    }
+    if !nodes.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err("visible graph has duplicate or unordered node names; file not saved".into());
+    }
+    if !nodes.iter().any(|node| node == target) {
+        return Err("selected node is not visible in graph; file not saved".into());
     }
     let (before_origins, order) = ordered_selector_origins(source, true)?;
     let scratch = Scratch::new()?;

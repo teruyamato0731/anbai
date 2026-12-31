@@ -113,7 +113,7 @@ impl Plan {
             .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
             .collect::<Result<Parameters>>()?;
         let (_context, mut executor, node, local_name) = local_ros()?;
-        let graph = discover_names(
+        let mut graph = discover_names(
             &mut executor,
             &node,
             &local_name,
@@ -140,6 +140,14 @@ impl Plan {
                     let [change] = changes.as_slice() else {
                         return Err("shared Save requires one different typed parameter".into());
                     };
+                    // The read service can appear before the graph settles. Use a
+                    // longer, fresh bounded observation for the shared scope.
+                    graph = discover_names(
+                        &mut executor,
+                        &node,
+                        &local_name,
+                        Duration::from_secs(1),
+                    )?;
                     let result =
                         preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
                     // Recheck the selected live input and graph before showing the confirmation.
@@ -311,11 +319,9 @@ impl Plan {
                     &mut executor,
                     &node,
                     &local_name,
-                    Duration::from_millis(300),
+                    Duration::from_secs(1),
                 )?;
-                if observed != graph {
-                    return Err("visible graph changed since shared preview; file not saved".into());
-                }
+                let observed_graph = observed;
                 let observed = read_service!(
                     executor,
                     node,
@@ -328,7 +334,9 @@ impl Plan {
                     }
                 );
                 save::recheck(&self.file, &self.live, &observed.values)?;
-                if discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph {
+                if observed_graph != graph
+                    || discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph
+                {
                     return Err("visible graph changed since shared preview; file not saved".into());
                 }
                 source.commit(self.candidate.as_deref().ok_or("missing save candidate")?)?;

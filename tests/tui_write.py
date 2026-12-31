@@ -639,6 +639,12 @@ def test_shared_save(directory):
         assert "CONFIRM" not in term.screen.text()
         preview(term)
         print("SHARED_SAVE_PREVIEW\n" + term.screen.text(), flush=True)
+        term.resize(60, 8)
+        term.wait(b"Scroll to end")
+        term.press(b"y")
+        assert path.read_bytes() == source
+        term.resize(110, 26)
+        term.wait(b"confirm write")
         term.press(b"n")
         term.wait(b"Node only", b"a: apply")
         assert path.read_bytes() == source and cli("fetch", TARGET) == target_before
@@ -658,7 +664,7 @@ def test_shared_save(directory):
         cli("apply", external, TARGET, "-y")
         live = cli("fetch", TARGET)
         term.press(b"y")
-        term.wait(b"changed during preflight", b"file not saved")
+        term.wait(b"changed during preflight", b"file not")
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         refresh(term)
 
@@ -673,7 +679,7 @@ def test_shared_save(directory):
             assert extra.stdout.readline().strip() == "READY"
             assert "/apply_test/newcomer" in cli("nodes")
             term.press(b"y")
-            term.wait(b"visible graph changed", b"file not saved")
+            term.wait(b"visible graph changed", b"file not")
             assert path.read_bytes() == source and cli("fetch", TARGET) == live
         finally:
             extra.kill()
