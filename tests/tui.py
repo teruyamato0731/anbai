@@ -248,7 +248,7 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             press(b"r")
             wait_for(b"Node only", b"Effective YAML", b"2.5", b"1.25")
             assert "s: save" in screen.text(), screen.text()
-            press(b"e?")
+            press(b"?")
             wait_for(b"Keyboard help", b"Effective YAML: node only")
             press(b"?")
             wait_for(b"Node only", b"Effective YAML")
