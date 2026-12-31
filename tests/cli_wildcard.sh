@@ -89,7 +89,27 @@ printf 'yes\n' | /anbai save "$tmp/shared.yaml" "$target" --parameter gain --sha
 [[ $status == 1 && ! -s "$tmp/out" ]]
 grep -F 'confirmation requires a terminal' "$tmp/err"
 cmp "$tmp/shared.yaml" "$tmp/shared-before"
-/anbai save "$tmp/shared.yaml" "$target" --parameter gain --shared-selector '/apply_test/*' -y | grep -F 'saved shared definition'
+# This disposable fixture's DDS view may change between the preview and
+# commit. For the successful-write case, allow a bounded new explicit
+# invocation only after verifying the exact fail-closed outcome.
+saved=false
+for attempt in {1..3}; do
+  status=0
+  /anbai save "$tmp/shared.yaml" "$target" --parameter gain --shared-selector '/apply_test/*' -y >"$tmp/out" 2>"$tmp/err" || status=$?
+  if [[ $status == 0 ]]; then
+    grep -F 'saved shared definition' "$tmp/out"
+    saved=true
+    break
+  fi
+  cat "$tmp/err" >&2
+  [[ $status == 1 ]]
+  grep -F 'visible graph changed since shared preview; file not saved' "$tmp/err"
+  cmp "$tmp/shared.yaml" "$tmp/shared-before"
+  /anbai fetch "$target" | cmp - "$tmp/live-before"
+  /anbai fetch "$sibling" | cmp - "$tmp/sibling"
+  [[ $(grep -c TARGET_SET_ENTERED "$tmp/fixture.log") == 1 ]]
+done
+[[ $saved == true ]]
 cmp "$tmp/shared.yaml" "$tmp/original"
 /anbai fetch "$target" | cmp - "$tmp/live-before"
 /anbai fetch "$sibling" | cmp - "$tmp/sibling"

@@ -731,7 +731,9 @@ def test_shared_save(directory):
             term.press(b"y")
             outcome = term.wait(
                 b"saved shared definition",
-                alternatives=((b"visible graph changed", b"file not saved"),),
+                # The narrow comparison panel may wrap "file not saved"
+                # across bordered rows; use independent visible tokens.
+                alternatives=((b"visible graph changed", b"file not", b"r: refresh"),),
             )
             if outcome == 0:
                 break
