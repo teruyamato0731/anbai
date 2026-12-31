@@ -94,7 +94,8 @@ fails. Other restrictions remain, including plain keys, unique flattened
 origins per selector, and no aliases or anchors. Wildcards are not yet
 accepted by CLI Apply, Save or Preview; the [TUI effective view](tui.md#wildcard-selectors-node-only)
 allows explicit Apply and concrete-node-only Save, but disables editor shortcuts
-for wildcard files. There is no implicit write to shared wildcard definitions.
+for wildcard files. There is no implicit write to shared wildcard definitions. An explicit shared
+Save is available only in a verified parameter detail in the TUI.
 
 Output is sorted by name with four tab-separated fields:
 quoted parameter name, comparison result, file type/value, live type/value.

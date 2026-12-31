@@ -25,12 +25,14 @@ type Parameters = BTreeMap<String, ParameterValue>;
 pub(super) enum Direction {
     Apply,
     Save,
+    SaveShared,
 }
 impl Direction {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Apply => "Apply: File YAML -> Live ROS",
             Self::Save => "Save: File YAML <- Live ROS",
+            Self::SaveShared => "Save shared: YAML selector <- Live ROS",
         }
     }
 }
@@ -39,13 +41,14 @@ impl Direction {
 pub(super) enum Scope {
     All,
     Parameter(String),
+    SharedParameter { name: String, selector: String },
 }
 
 impl Scope {
     fn file_parameters(&self, mut file: Parameters) -> Result<Parameters> {
         match self {
             Self::All => Ok(file),
-            Self::Parameter(name) => {
+            Self::Parameter(name) | Self::SharedParameter { name, .. } => {
                 let value = file
                     .remove(name)
                     .ok_or_else(|| format!("parameter {name:?} no longer exists in YAML"))?;
@@ -70,6 +73,7 @@ pub(super) struct Plan {
     live: Parameters,
     changes: Vec<Parameter>,
     candidate: Option<String>,
+    shared_graph: Option<Vec<String>>,
     description: String,
 }
 
@@ -81,9 +85,18 @@ impl Plan {
         scope: Scope,
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        let shared_selector = match (&scope, direction) {
+            (Scope::SharedParameter { selector, .. }, Direction::SaveShared) if expected_effective => {
+                Some(selector.as_str())
+            }
+            (Scope::SharedParameter { .. }, _) | (_, Direction::SaveShared) => {
+                return Err("shared Save requires an explicit shared parameter detail".into());
+            }
+            _ => None,
+        };
         let source = match direction {
             Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
-            Direction::Save => Source::Save(files::Source::open(path)?),
+            Direction::Save | Direction::SaveShared => Source::Save(files::Source::open(path)?),
         };
         let text = match &source {
             Source::Apply(s) => s.text(),
@@ -98,13 +111,13 @@ impl Plan {
             .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
             .collect::<Result<Parameters>>()?;
         let (_context, mut executor, node, local_name) = local_ros()?;
-        let names = discover_names(
+        let graph = discover_names(
             &mut executor,
             &node,
             &local_name,
             Duration::from_millis(300),
         )?;
-        let (names, values) = read_live(&mut executor, &node, target, &names)?;
+        let (names, values) = read_live(&mut executor, &node, target, &graph)?;
         let live: Parameters = names.into_iter().zip(values).collect();
         let mut rows = compare::comparison_rows(&file, &live)?;
         for row in &mut rows {
@@ -116,11 +129,37 @@ impl Plan {
         if effective && file.keys().any(|name| !origins.contains_key(name)) {
             return Err("Effective YAML source attribution is unknown; no write".into());
         }
+        let mut shared_impact = None;
         let (changes, candidate, original, append) = match &source {
             Source::Apply(_) => (apply::plan(&file, &live)?, None, &live, false),
             Source::Save(s) => {
                 let changes = save::plan(&file, &live)?;
-                let (candidate, append) = if effective {
+                let (candidate, append) = if let Some(selector) = shared_selector {
+                    let [change] = changes.as_slice() else {
+                        return Err("shared Save requires one different typed parameter".into());
+                    };
+                    let result = preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
+                    // Recheck the selected live input and graph before showing the confirmation.
+                    let observed = read_service!(
+                        executor,
+                        node,
+                        target,
+                        "get_parameters",
+                        GetParameters,
+                        GetParameters_Response,
+                        GetParameters_Request {
+                            names: file.keys().cloned().collect()
+                        }
+                    );
+                    save::recheck(&file, &live, &observed.values)?;
+                    if discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph {
+                        return Err("visible graph changed during shared preview; file not saved".into());
+                    }
+                    s.recheck()?;
+                    let candidate = result.text.clone();
+                    shared_impact = Some(result);
+                    (candidate, false)
+                } else if effective {
                     preview::save_effective_candidate(s.text(), target, &changes)?
                 } else {
                     (preview::save_candidate(s.text(), target, &changes)?, false)
@@ -135,6 +174,21 @@ impl Plan {
                     &mut description,
                     "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
                 )?;
+            } else if let Some(impact) = &shared_impact {
+                writeln!(
+                    &mut description,
+                    "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
+                    shared_selector.ok_or("missing shared selector")?
+                )?;
+                writeln!(&mut description, "Visible nodes whose YAML value changes ({}):", impact.affected.len())?;
+                for name in &impact.affected {
+                    writeln!(&mut description, "  {name}")?;
+                }
+                writeln!(&mut description, "Matching but overridden ({}):", impact.overridden.len())?;
+                for name in &impact.overridden {
+                    writeln!(&mut description, "  {name}")?;
+                }
+                writeln!(&mut description, "Visible nodes not matched: {}\n", impact.unmatched)?;
             } else {
                 writeln!(
                     &mut description,
@@ -157,10 +211,10 @@ impl Plan {
                 )?;
             }
         }
-        if let Scope::Parameter(name) = &scope {
+        if let Scope::Parameter(name) | Scope::SharedParameter { name, .. } = &scope {
             writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
         }
-        if direction == Direction::Save && !append && save::has_resize(&file, &changes) {
+        if direction != Direction::Apply && !append && save::has_resize(&file, &changes) {
             writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
         }
         for change in &changes {
@@ -198,6 +252,7 @@ impl Plan {
                 live,
                 changes,
                 candidate,
+                shared_graph: shared_impact.map(|_| graph),
                 description,
             },
             rows,
@@ -222,7 +277,7 @@ impl Plan {
         if self.changes.is_empty() {
             return Err("empty plan; no write".into());
         }
-        let (_context, mut executor, node, _) = local_ros()?;
+        let (_context, mut executor, node, local_name) = local_ros()?;
         match self.source {
             Source::Apply(source) => execute_apply(
                 &mut executor,
@@ -233,6 +288,30 @@ impl Plan {
                 self.changes,
                 || source.recheck(),
             ),
+            Source::Save(source) if self.direction == Direction::SaveShared => {
+                let graph = self.shared_graph.ok_or("missing shared graph snapshot")?;
+                let observed = discover_names(&mut executor, &node, &local_name, Duration::from_millis(300))?;
+                if observed != graph {
+                    return Err("visible graph changed since shared preview; file not saved".into());
+                }
+                let observed = read_service!(
+                    executor,
+                    node,
+                    &self.target,
+                    "get_parameters",
+                    GetParameters,
+                    GetParameters_Response,
+                    GetParameters_Request {
+                        names: self.file.keys().cloned().collect()
+                    }
+                );
+                save::recheck(&self.file, &self.live, &observed.values)?;
+                if discover_names(&mut executor, &node, &local_name, Duration::ZERO)? != graph {
+                    return Err("visible graph changed since shared preview; file not saved".into());
+                }
+                source.commit(self.candidate.as_deref().ok_or("missing save candidate")?)?;
+                Ok(format!("saved shared definition to {:?}", self.path))
+            }
             Source::Save(source) => execute_save(
                 &mut executor,
                 &node,

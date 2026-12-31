@@ -99,8 +99,34 @@ candidate, followed by native effective resolution and attribution for the
 target. The existing source identity/byte and live rechecks, atomic replacement,
 and confirmation apply. Shared definitions, other nodes' effective values,
 and live ROS parameters remain unchanged. The external editor shortcut
-remains disabled for wildcard files. Explicit shared-definition editing is
-not supported. The CLI Apply/Save/Preview exact-only subset is unchanged.
+remains disabled for wildcard files. The CLI Apply/Save/Preview exact-only
+subset is unchanged.
+
+### Explicit shared selector Save
+
+From the details of a different, same-type parameter with a verified
+winning **shared selector**, press uppercase `S` (Shift+s). Ordinary `s`
+continues to save to the selected concrete node only. Shared Save is never
+available from the list or for an exact/unknown winning origin.
+
+The confirmation shows the original shared selector, selected live node,
+one parameter's before/after values, currently visible nodes whose effective
+YAML value changes, and matching nodes whose later override makes them
+unchanged. Nodes not matched by that selector are counted separately. These
+are YAML effects on next load, not changes to running ROS parameters.
+Future or undiscovered matching nodes may also use the new value. Scroll
+to the end of the plan to enable confirmation if it does not fit.
+
+The graph is a bounded DDS observation, not an inventory. Shared Save
+rejects duplicate or invalid graph names, an incomplete/native provenance
+audit, more than 128 visible nodes, ambiguous source edits, or changes to
+the graph, source bytes, or selected live value between review and write.
+No wildcard matcher is implemented independently; native rclcpp resolves
+each concrete node. The candidate changes exactly one existing shared
+parameter location and preserves the entire typed selector map and order
+apart from that value. The normal source identity checks and atomic file
+replacement are reused. There is no live ROS write, no automatic retry,
+and no guarantee against changes racing after the final observation.
 
 ## Parameter comparison
 

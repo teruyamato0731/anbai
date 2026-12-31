@@ -204,7 +204,7 @@ impl Source {
         &self.original.source
     }
 
-    fn recheck(&self) -> Result<()> {
+    pub(super) fn recheck(&self) -> Result<()> {
         let current = directory(&self.directory_path)?;
         let a = self.directory.metadata()?;
         let b = current.metadata()?;

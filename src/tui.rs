@@ -133,7 +133,7 @@ fn direction_style(direction: Direction) -> Style {
     Style::default()
         .fg(match direction {
             Direction::Apply => LIVE_COLOR,
-            Direction::Save => FILE_COLOR,
+            Direction::Save | Direction::SaveShared => FILE_COLOR,
         })
         .add_modifier(Modifier::BOLD)
 }
@@ -151,6 +151,7 @@ fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<
     let (action, arrow) = match direction {
         Direction::Apply => ("Apply", " -> "),
         Direction::Save => ("Save", " <- "),
+        Direction::SaveShared => ("Shared Save", " <- "),
     };
     let (file, live) = if compact {
         ("File", "Live")
@@ -690,6 +691,25 @@ impl App {
                 self.panel = None;
                 return Action::EditParameter(name);
             }
+            if key.code == KeyCode::Char('S')
+                && self.effective
+                && key.kind == KeyEventKind::Press
+                && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
+                && self.has_snapshot
+                && !self.must_refresh
+                && self.error.is_none()
+                && let ReadOnlyPanel::Detail { row, .. } = panel
+                && self.rows[*row].status == Status::Different
+                && let Some(selector) = &self.rows[*row].origin
+                && !crate::valid_fqn(selector)
+            {
+                let scope = Scope::SharedParameter {
+                    name: self.rows[*row].name.clone(),
+                    selector: selector.clone(),
+                };
+                self.panel = None;
+                return Action::Prepare(Direction::SaveShared, scope);
+            }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
@@ -1106,6 +1126,7 @@ impl App {
                 Job::Refresh => "Refreshing...",
                 Job::Prepare(Direction::Apply) => "Preparing apply...",
                 Job::Prepare(Direction::Save) => "Preparing save...",
+                Job::Prepare(Direction::SaveShared) => "Preparing shared save...",
                 Job::Execute | Job::RefreshAfterWrite => unreachable!(),
             };
             Line::from(vec![
@@ -1201,7 +1222,6 @@ impl App {
             return;
         }
         if let Some(preview) = &mut self.preview {
-            self.can_confirm = true;
             render_plan(
                 frame,
                 preview.plan.direction(),
@@ -1210,6 +1230,8 @@ impl App {
                 preview.plan.description(),
                 &mut preview.scroll,
             );
+            self.can_confirm = preview.plan.direction() != Direction::SaveShared
+                || preview.scroll.offset == preview.scroll.max;
             return;
         }
         if let Some(panel) = &mut self.panel {
@@ -1265,6 +1287,7 @@ a        Apply all effective values to the selected node only.\n\
 a in details: apply this parameter only.\n\
 s        Save to the selected node only; never edit shared definitions.\n\
 s in details: save this parameter only.\n\
+S in shared parameter details: edit the shared selector after impact review.\n\
 Editor disabled for wildcard files.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
@@ -1406,7 +1429,20 @@ fn render_detail(
     let name = detail_value(&row.name.escape_debug().to_string());
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
-    let controls = if effective && row.status == Status::Different {
+    let shared_edit = effective
+        && row.status == Status::Different
+        && row.origin.as_ref().is_some_and(|selector| !crate::valid_fqn(selector));
+    let controls = if shared_edit {
+        if columns_available && prefer_columns {
+            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll | v: stack"
+        } else if columns_available {
+            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll | v: side by side"
+        } else if area.width >= 75 {
+            "a: apply this | s: save this | S: save shared | Esc: close | j/k: scroll"
+        } else {
+            "a/s:node S:shared Esc:close"
+        }
+    } else if effective && row.status == Status::Different {
         if columns_available && prefer_columns {
             "a: apply this | s: save this | Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
@@ -1616,6 +1652,7 @@ fn render_plan(
         let (action, arrow) = match direction {
             Direction::Apply => ("CONFIRM Apply: ", " -> "),
             Direction::Save => ("CONFIRM Save: ", " <- "),
+            Direction::SaveShared => ("CONFIRM Shared Save: ", " <- "),
         };
         Line::from(vec![
             Span::styled(action, direction_style(direction)),
@@ -1656,7 +1693,9 @@ fn render_plan(
     }
     frame.render_widget(message.scroll((scroll.offset, 0)), body);
 
-    if !bordered && total > usize::from(body.height) {
+    if direction == Direction::SaveShared && scroll.offset < scroll.max {
+        frame.render_widget(Paragraph::new("Scroll to end | Esc/n: cancel"), footer);
+    } else if !bordered && total > usize::from(body.height) {
         let position = format!("{last}/{total}");
         let [controls, indicator] = Layout::horizontal([
             Constraint::Min(1),
@@ -2641,6 +2680,41 @@ mod tests {
         assert!(display(&mut app, 110, 24).contains("Defined by: unknown"));
         app.rows[0].file = None;
         assert!(!display(&mut app, 110, 24).contains("Defined by:"));
+    }
+
+    #[test]
+    fn shared_save_requires_different_known_shared_detail() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (origin, status, expected) in [
+            (Some("/robot/*"), Status::Different, true),
+            (Some("/robot/controller"), Status::Different, false),
+            (None, Status::Different, false),
+            (Some("/robot/*"), Status::Same, false),
+            (Some("/robot/*"), Status::TypeMismatch, false),
+        ] {
+            let mut app = App::new();
+            let mut row = entry("gain", status);
+            row.origin = origin.map(str::to_owned);
+            finish(&mut app, Output::Refreshed(Ok((vec![row], true))));
+            assert!(app.handle(press(KeyCode::Char('S'))) == Action::None);
+            assert!(app.handle(press(KeyCode::Enter)) == Action::None);
+            let text = display(&mut app, 110, 24);
+            assert_eq!(text.contains("S: save shared"), expected, "{text}");
+            let action = app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+            if expected {
+                assert!(
+                    action == Action::Prepare(
+                        Direction::SaveShared,
+                        Scope::SharedParameter {
+                            name: "gain".into(),
+                            selector: "/robot/*".into(),
+                        },
+                    )
+                );
+            } else {
+                assert!(action == Action::None);
+            }
+        }
     }
 
     #[test]

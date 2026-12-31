@@ -602,11 +602,117 @@ def test_wildcard_save(directory):
         assert cli("fetch", sibling) == sibling_before
 
 
+def test_shared_save(directory):
+    path = directory / "shared.yaml"
+    external = directory / "live.yaml"
+    source = (b"/apply_test/*:\n  ros__parameters:\n"
+              b"    gain: 4.0 # shared comment\n"
+              b'    label: "shared"\n'
+              b"/apply_test/sibling:\n  ros__parameters:\n    gain: 9.0\n")
+    path.write_bytes(source)
+    target_before = cli("fetch", TARGET)
+    sibling_before = cli("fetch", "/apply_test/sibling")
+    sibling_comparison = cli("compare", path, "/apply_test/sibling")
+
+    def refresh(term):
+        term.press(b"r")
+        term.wait(b"Refreshing")
+        term.wait(b"Node only", b"Effective YAML", b"s: save")
+
+    def preview(term):
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"S: save shared", b"Defined by: /apply_test/*")
+        term.press(b"S")
+        term.wait(b"CONFIRM Shared Save", b"Shared selector: /apply_test/*",
+                  b"Future matching nodes may also be affected",
+                  b"Visible nodes whose YAML value changes (4)",
+                  b"/apply_test/target", b"/apply_test/slow",
+                  b"Matching but overridden (1)", b"/apply_test/sibling",
+                  b"Visible nodes not matched: 1", b"Before: 4.0")
+
+    with Terminal(path, TARGET, effective=True) as term:
+        # Uppercase S in the list is deliberately not a shared Save.
+        term.press(b"S")
+        term.wait(b"Node only", b"a: apply")
+        assert "CONFIRM" not in term.screen.text()
+        preview(term)
+        print("SHARED_SAVE_PREVIEW\n" + term.screen.text(), flush=True)
+        term.press(b"n")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source and cli("fetch", TARGET) == target_before
+
+        # Stale source, live input, and graph are independently refused.
+        preview(term)
+        stale = source + b"# external edit\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"file not saved")
+        assert path.read_bytes() == stale and cli("fetch", TARGET) == target_before
+        path.write_bytes(source)
+        refresh(term)
+
+        preview(term)
+        external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: 2.0\n")
+        cli("apply", external, TARGET, "-y")
+        live = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"file not saved")
+        assert path.read_bytes() == source and cli("fetch", TARGET) == live
+        refresh(term)
+
+        preview(term)
+        extra = subprocess.Popen([sys.executable, "-u", "-c",
+            "import rclpy; from rclpy.node import Node; rclpy.init(args=[]); "
+            "n=Node('newcomer', namespace='/apply_test'); "
+            "print('READY', flush=True); rclpy.spin(n)"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            assert select.select([extra.stdout], [], [], 10)[0]
+            assert extra.stdout.readline().strip() == "READY"
+            assert "/apply_test/newcomer" in cli("nodes")
+            term.press(b"y")
+            term.wait(b"visible graph changed", b"file not saved")
+            assert path.read_bytes() == source and cli("fetch", TARGET) == live
+        finally:
+            extra.kill()
+            extra.wait()
+        assert "/apply_test/newcomer" not in cli("nodes")
+        refresh(term)
+
+        preview(term)
+        term.wait(b"After: 2.0")
+        term.press(b"y")
+        term.wait(b"saved shared definition")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source.replace(b"gain: 4.0", b"gain: 2.0")
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", "/apply_test/sibling") == sibling_before
+        assert cli("compare", path, "/apply_test/sibling") == sibling_comparison
+
+        # A later exact definition wins: uppercase S is not available.
+        shadowed = (source + f"{TARGET}:\n  ros__parameters:\n    gain: 8.0\n".encode())
+        path.write_bytes(shadowed)
+        refresh(term)
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"Defined by: /apply_test/target")
+        assert "S: save shared" not in term.screen.text()
+        term.press(b"S")
+        term.wait(b"Details (node only)")
+        assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
+        term.press(b"\x1b")
+        term.wait(b"Node only", b"a: apply")
+
+
 if __name__ == "__main__":
     # Separate runs give the exact and wildcard scenarios fresh fixtures.
     wildcard_only = sys.argv[1:] == ["--wildcard"]
     wildcard_save = sys.argv[1:] == ["--wildcard-save"]
-    assert not sys.argv[1:] or wildcard_only or wildcard_save, sys.argv
+    shared_save = sys.argv[1:] == ["--shared-save"]
+    assert not sys.argv[1:] or wildcard_only or wildcard_save or shared_save, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -624,13 +730,17 @@ if __name__ == "__main__":
                 test_wildcard(directory)
             elif wildcard_save:
                 test_wildcard_save(directory)
+            elif shared_save:
+                test_shared_save(directory)
             else:
                 test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            expected_sets = 2 if wildcard_save else 4 if wildcard_only else 5
+            expected_sets = 1 if shared_save else 2 if wildcard_save else 4 if wildcard_only else 5
             assert transcript.count(b"TARGET_SET_ENTERED") == expected_sets, transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save else 1), transcript
-            if wildcard_save:
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save or shared_save else 1), transcript
+            if shared_save:
+                print("ANBAI_TUI_SHARED_SAVE_PASS")
+            elif wildcard_save:
                 print("ANBAI_TUI_WILDCARD_SAVE_PASS")
             else:
                 print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")

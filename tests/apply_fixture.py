@@ -17,6 +17,7 @@ target.declare_parameter("untouched", 42)
 sibling = Node("sibling", namespace="/apply_test")
 sibling.declare_parameter("gain", 1.0)
 sibling.declare_parameter("label", "old")
+observer = Node("observer", namespace="/outside")
 
 
 def validate(parameters):
@@ -68,7 +69,7 @@ def custom_target(name, delay, apply, race=False):
 slow = custom_target("slow", 6.0, True)
 mismatch = custom_target("mismatch", 0.0, False)
 race = custom_target("race", 0.0, True, race=True)
-for node in (target, sibling, slow, mismatch, race):
+for node in (target, sibling, slow, mismatch, race, observer):
     executor.add_node(node)
 print("APPLY_FIXTURE_READY", flush=True)
 executor.spin()
