@@ -138,10 +138,8 @@ for node, values in expected.items():
 PY
 /anbai fetch /wild/controller >"$tmp/wildcard.before"
 for command in apply save; do
-  status=0
-  /anbai "$command" "$tmp/wildcard.yaml" /wild/controller --dry-run >"$tmp/err.out" 2>"$tmp/err.log" || status=$?
-  [[ $status == 1 && ! -s "$tmp/err.out" ]]
-  grep -q 'only exact fully qualified node selectors are supported' "$tmp/err.log"
+  /anbai "$command" "$tmp/wildcard.yaml" /wild/controller --dry-run >"$tmp/plan"
+  grep -F 'dry-run: 0 parameter(s)' "$tmp/plan"
 done
 /anbai fetch /wild/controller >"$tmp/wildcard.after"
 cmp "$tmp/wildcard.before" "$tmp/wildcard.after"

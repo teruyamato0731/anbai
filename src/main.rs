@@ -25,7 +25,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "Usage: anbai --help | anbai --version | anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai tui --file FILE [--file FILE ...] [--node /fully/qualified/node] | anbai apply FILE /fully/qualified/node [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [-n|--dry-run | -y|--yes]";
+const USAGE: &str = "Usage: anbai --help | anbai --version | anbai nodes | anbai fetch /fully/qualified/node | anbai preview FILE /fully/qualified/node PARAMETER YAML_SCALAR | anbai compare FILE /fully/qualified/node [--differences-only] | anbai tui FILE [/fully/qualified/node] | anbai tui --file FILE [--file FILE ...] [--node /fully/qualified/node] | anbai apply FILE /fully/qualified/node [--parameter NAME] [-n|--dry-run | -y|--yes] | anbai save FILE /fully/qualified/node [--parameter NAME [--shared-selector PATTERN]] [-n|--dry-run | -y|--yes]";
 const DISCOVERY: Duration = Duration::from_secs(5);
 const RESPONSE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -48,8 +48,13 @@ enum Command<'a> {
     Fetch(&'a str),
     Compare(&'a str, &'a str, bool),
     Tui(Vec<&'a str>, Option<&'a str>),
-    Apply(&'a str, &'a str, WriteMode),
-    Save(&'a str, &'a str, WriteMode),
+    Write {
+        path: &'a str,
+        target: &'a str,
+        direction: write::Direction,
+        scope: write::Scope,
+        mode: WriteMode,
+    },
     Preview(&'a str, &'a str, &'a str, &'a str),
 }
 
@@ -58,28 +63,7 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
         [] | ["--help" | "-h"] => Ok(Command::Help),
         ["--version" | "-V"] => Ok(Command::Version),
         ["nodes"] => Ok(Command::Nodes),
-        ["apply", path, fqn] if valid_fqn(fqn) => Ok(Command::Apply(path, fqn, WriteMode::Confirm)),
-        ["apply", path, fqn, "--dry-run" | "-n"] | ["apply", "--dry-run" | "-n", path, fqn]
-            if valid_fqn(fqn) =>
-        {
-            Ok(Command::Apply(path, fqn, WriteMode::DryRun))
-        }
-        ["apply", path, fqn, "--yes" | "-y"] | ["apply", "--yes" | "-y", path, fqn]
-            if valid_fqn(fqn) =>
-        {
-            Ok(Command::Apply(path, fqn, WriteMode::Yes))
-        }
-        ["save", path, fqn] if valid_fqn(fqn) => Ok(Command::Save(path, fqn, WriteMode::Confirm)),
-        ["save", path, fqn, "--dry-run" | "-n"] | ["save", "--dry-run" | "-n", path, fqn]
-            if valid_fqn(fqn) =>
-        {
-            Ok(Command::Save(path, fqn, WriteMode::DryRun))
-        }
-        ["save", path, fqn, "--yes" | "-y"] | ["save", "--yes" | "-y", path, fqn]
-            if valid_fqn(fqn) =>
-        {
-            Ok(Command::Save(path, fqn, WriteMode::Yes))
-        }
+        [action @ ("apply" | "save"), rest @ ..] => parse_write(action, rest),
         ["tui", path] if !path.starts_with('-') => Ok(Command::Tui(vec![path], None)),
         ["tui", path, fqn] if !path.starts_with('-') && valid_fqn(fqn) => {
             Ok(Command::Tui(vec![path], Some(fqn)))
@@ -120,6 +104,74 @@ fn parse<'a>(args: &[&'a str]) -> std::result::Result<Command<'a>, &'static str>
         }
         _ => Err("unknown command or incorrect arguments"),
     }
+}
+
+fn parse_write<'a>(
+    action: &str,
+    args: &[&'a str],
+) -> std::result::Result<Command<'a>, &'static str> {
+    let mut mode = WriteMode::Confirm;
+    let mut parameter = None;
+    let mut shared = None;
+    let mut positional = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "-n" | "--dry-run" if mode == WriteMode::Confirm => mode = WriteMode::DryRun,
+            "-y" | "--yes" if mode == WriteMode::Confirm => mode = WriteMode::Yes,
+            "--parameter" if parameter.is_none() => {
+                parameter = Some(
+                    args.next()
+                        .filter(|name| !name.is_empty() && !name.starts_with('-'))
+                        .ok_or("expected --parameter NAME")?,
+                );
+            }
+            "--shared-selector" if action == "save" && shared.is_none() => {
+                shared = Some(
+                    args.next()
+                        .filter(|selector| {
+                            selector::valid_selector(selector) && !valid_fqn(selector)
+                        })
+                        .ok_or("expected --shared-selector with a wildcard pattern")?,
+                );
+            }
+            value if !value.starts_with('-') => positional.push(value),
+            _ => return Err("unknown or duplicate write option"),
+        }
+    }
+    let [path, target] = positional.as_slice() else {
+        return Err("expected FILE /fully/qualified/node");
+    };
+    if path.is_empty() || !valid_fqn(target) {
+        return Err("expected FILE /fully/qualified/node");
+    }
+    let (direction, scope) = match (action, parameter, shared) {
+        ("save", Some(name), Some(selector)) => (
+            write::Direction::SaveShared,
+            write::Scope::SharedParameter {
+                name: name.to_owned(),
+                selector: selector.to_owned(),
+            },
+        ),
+        (_, _, Some(_)) => return Err("--shared-selector requires --parameter NAME"),
+        (action, parameter, None) => (
+            if action == "apply" {
+                write::Direction::Apply
+            } else {
+                write::Direction::Save
+            },
+            parameter.map_or(write::Scope::All, |name| {
+                write::Scope::Parameter(name.to_owned())
+            }),
+        ),
+    };
+    Ok(Command::Write {
+        path: *path,
+        target: *target,
+        direction,
+        scope,
+        mode,
+    })
 }
 
 fn valid_fqn(name: &str) -> bool {
@@ -336,28 +388,18 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         return preview::run(std::path::Path::new(path), node, parameter, token, out);
     }
 
+    if let Command::Write {
+        path,
+        target,
+        direction,
+        scope,
+        mode,
+    } = command
+    {
+        return run_write(path, target, direction, scope, mode, out, interactive);
+    }
     // Validate a bounded file snapshot before starting ROS discovery.
-    let source = match command {
-        Command::Save(path, _, _) => Some(files::Source::open(std::path::Path::new(path))?),
-        _ => None,
-    };
-    let apply_source = match command {
-        Command::Apply(path, _, _) => Some(files::ReadSource::open(std::path::Path::new(path))?),
-        _ => None,
-    };
-    let file: Option<BTreeMap<String, ParameterValue>> = match command {
-        Command::Save(_, target, _) => Some(
-            preview::read_text(source.as_ref().unwrap().text(), target)?
-                .into_iter()
-                .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
-                .collect::<Result<_>>()?,
-        ),
-        Command::Apply(_, target, _) => Some(
-            preview::read_text(apply_source.as_ref().unwrap().text(), target)?
-                .into_iter()
-                .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
-                .collect::<Result<_>>()?,
-        ),
+    let file = match command {
         Command::Compare(path, target, _) => Some(compare::read_effective_file(
             std::path::Path::new(path),
             target,
@@ -369,10 +411,12 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
     // DDS discovery is asynchronous. This is a bounded snapshot, not a full inventory.
     let discovery_window = match command {
         Command::Nodes => Duration::from_secs(2),
-        Command::Fetch(_) | Command::Compare(..) | Command::Apply(..) | Command::Save(..) => {
-            Duration::from_millis(300)
-        }
-        Command::Help | Command::Version | Command::Preview(..) | Command::Tui(..) => {
+        Command::Fetch(_) | Command::Compare(..) => Duration::from_millis(300),
+        Command::Help
+        | Command::Version
+        | Command::Preview(..)
+        | Command::Tui(..)
+        | Command::Write { .. } => {
             unreachable!()
         }
     };
@@ -385,97 +429,12 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
         return Ok(());
     }
     let target = match command {
-        Command::Fetch(target)
-        | Command::Compare(_, target, _)
-        | Command::Apply(_, target, _)
-        | Command::Save(_, target, _) => target,
+        Command::Fetch(target) | Command::Compare(_, target, _) => target,
         _ => unreachable!(),
     };
     let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
     if let Some(file) = file {
         let live: BTreeMap<_, _> = parameters.into_iter().zip(values).collect();
-        if let Command::Save(path, _, mode) = command {
-            let source = source.as_ref().ok_or("missing source snapshot")?;
-            let changes = save::plan(&file, &live)?;
-            let candidate = preview::save_candidate(source.text(), target, &changes)?;
-            if save::has_resize(&file, &changes) {
-                writeln!(out, "Warning: {}", save::RESIZE_WARNING)?;
-            }
-            if mode == WriteMode::DryRun {
-                writeln!(
-                    out,
-                    "dry-run: {} parameter(s); file not saved",
-                    changes.len()
-                )?;
-                return apply::write_plan(&changes, &file, out);
-            }
-            if changes.is_empty() {
-                writeln!(out, "no changes; file not saved")?;
-                return Ok(());
-            }
-            if mode == WriteMode::Confirm {
-                if !interactive {
-                    return Err("confirmation requires a terminal; use --dry-run to inspect or --yes to save; file not saved".into());
-                }
-                writeln!(
-                    out,
-                    "Proposed changes from {target} to {path:?}: {} parameter(s)",
-                    changes.len()
-                )?;
-                apply::write_plan(&changes, &file, &mut out)?;
-                if !apply::confirm(io::stdin().lock(), &mut out, "Save these changes? [y/N] ")? {
-                    return Err("save cancelled; file not saved".into());
-                }
-            }
-            let message = write::execute_save(
-                &mut executor,
-                &node,
-                target,
-                &file,
-                &live,
-                source,
-                &candidate,
-                changes.len(),
-                std::path::Path::new(path),
-            )?;
-            writeln!(out, "{message}")?;
-            return Ok(());
-        }
-        if let Command::Apply(_, _, mode) = command {
-            let plan = apply::plan(&file, &live)?;
-            if mode == WriteMode::DryRun {
-                writeln!(out, "dry-run: {} parameter(s); no update sent", plan.len())?;
-                return apply::write_plan(&plan, &live, out);
-            }
-            if plan.is_empty() {
-                writeln!(out, "no changes; no request sent")?;
-                return Ok(());
-            }
-            if mode == WriteMode::Confirm {
-                if !interactive {
-                    return Err("confirmation requires a terminal; use --dry-run to inspect or --yes to apply; no update sent".into());
-                }
-                writeln!(
-                    out,
-                    "Proposed changes to {target}: {} parameter(s)",
-                    plan.len()
-                )?;
-                apply::write_plan(&plan, &live, &mut out)?;
-                if !apply::confirm(io::stdin().lock(), &mut out, "Apply these changes? [y/N] ")? {
-                    return Err("apply cancelled; no update sent".into());
-                }
-            }
-
-            let source = apply_source
-                .as_ref()
-                .ok_or("missing apply source snapshot")?;
-            let message =
-                write::execute_apply(&mut executor, &node, target, &file, &live, plan, || {
-                    source.recheck()
-                })?;
-            writeln!(out, "{message}")?;
-            return Ok(());
-        }
         let differences_only = matches!(command, Command::Compare(_, _, true));
         return compare::write_comparison(&file, &live, differences_only, out);
     }
@@ -483,6 +442,85 @@ fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<(
     for (name, (kind, value)) in parameters.iter().zip(rendered) {
         writeln!(out, "{name:?}\t{kind}\t{value}")?;
     }
+    Ok(())
+}
+
+fn run_write(
+    path: &str,
+    target: &str,
+    direction: write::Direction,
+    scope: write::Scope,
+    mode: WriteMode,
+    mut out: impl Write,
+    interactive: bool,
+) -> Result<()> {
+    let plan = write::Plan::prepare_cli(std::path::Path::new(path), target, direction, scope)?;
+    let applying = direction == write::Direction::Apply;
+    let no_write = if applying {
+        "no update sent"
+    } else {
+        "file not saved"
+    };
+    if plan.array_resize() && !plan.effective() {
+        writeln!(out, "Warning: {}", save::RESIZE_WARNING)?;
+    }
+    if mode == WriteMode::DryRun {
+        writeln!(out, "dry-run: {} parameter(s); {no_write}", plan.count())?;
+        if plan.effective() {
+            writeln!(out, "{}", plan.description())?;
+        } else {
+            plan.write_cli_values(&mut out)?;
+        }
+        return Ok(());
+    }
+    if plan.count() == 0 {
+        let message = if applying {
+            "no request sent"
+        } else {
+            no_write
+        };
+        writeln!(out, "no changes; {message}")?;
+        return Ok(());
+    }
+    if mode == WriteMode::Confirm {
+        if !interactive {
+            let action = if applying { "apply" } else { "save" };
+            return Err(format!("confirmation requires a terminal; use --dry-run to inspect or --yes to {action}; {no_write}").into());
+        }
+        if applying {
+            writeln!(
+                out,
+                "Proposed changes to {target}: {} parameter(s)",
+                plan.count()
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Proposed changes from {target} to {path:?}: {} parameter(s)",
+                plan.count()
+            )?;
+        }
+        if plan.effective() {
+            writeln!(out, "{}", plan.description())?;
+        } else {
+            plan.write_cli_values(&mut out)?;
+        }
+        let prompt = if applying {
+            "Apply these changes? [y/N] "
+        } else {
+            "Save these changes? [y/N] "
+        };
+        if !apply::confirm(io::stdin().lock(), &mut out, prompt)? {
+            let action = if applying { "apply" } else { "save" };
+            return Err(format!("{action} cancelled; {no_write}").into());
+        }
+    } else if plan.effective() {
+        // Even unattended wildcard writes must report the explicit write scope
+        // and, for Shared Save, its bounded impact audit before committing.
+        writeln!(out, "{}", plan.description())?;
+        out.flush()?;
+    }
+    writeln!(out, "{}", plan.execute()?)?;
     Ok(())
 }
 
@@ -597,51 +635,120 @@ mod tests {
         );
         assert!(parse(&["compare", "robot.yaml", "/robot/controller", "--unknown"]).is_err());
         assert!(parse(&["compare", "robot.yaml", "relative"]).is_err());
-        assert_eq!(
-            parse(&["apply", "robot.yaml", "/robot/controller"]),
-            Ok(Command::Apply(
-                "robot.yaml",
-                "/robot/controller",
-                WriteMode::Confirm
-            ))
-        );
-        for (flag, mode) in [
-            ("--dry-run", WriteMode::DryRun),
-            ("-n", WriteMode::DryRun),
-            ("--yes", WriteMode::Yes),
-            ("-y", WriteMode::Yes),
+        for (action, direction) in [
+            ("apply", write::Direction::Apply),
+            ("save", write::Direction::Save),
         ] {
+            let expected = |mode| Command::Write {
+                path: "robot.yaml",
+                target: "/robot/controller",
+                direction,
+                scope: write::Scope::All,
+                mode,
+            };
             assert_eq!(
-                parse(&["apply", "robot.yaml", "/robot/controller", flag]),
-                Ok(Command::Apply("robot.yaml", "/robot/controller", mode))
+                parse(&[action, "robot.yaml", "/robot/controller"]),
+                Ok(expected(WriteMode::Confirm))
             );
-            assert_eq!(
-                parse(&["apply", flag, "robot.yaml", "/robot/controller"]),
-                Ok(Command::Apply("robot.yaml", "/robot/controller", mode))
-            );
+            for (flag, mode) in [
+                ("--dry-run", WriteMode::DryRun),
+                ("-n", WriteMode::DryRun),
+                ("--yes", WriteMode::Yes),
+                ("-y", WriteMode::Yes),
+            ] {
+                assert_eq!(
+                    parse(&[action, "robot.yaml", "/robot/controller", flag]),
+                    Ok(expected(mode))
+                );
+                assert_eq!(
+                    parse(&[action, flag, "robot.yaml", "/robot/controller"]),
+                    Ok(expected(mode))
+                );
+            }
         }
         assert_eq!(
-            parse(&["save", "robot.yaml", "/robot/controller"]),
-            Ok(Command::Save(
+            parse(&[
+                "apply",
                 "robot.yaml",
                 "/robot/controller",
-                WriteMode::Confirm
-            ))
+                "--parameter",
+                "gain",
+                "-n"
+            ]),
+            Ok(Command::Write {
+                path: "robot.yaml",
+                target: "/robot/controller",
+                direction: write::Direction::Apply,
+                scope: write::Scope::Parameter("gain".into()),
+                mode: WriteMode::DryRun,
+            })
         );
-        for (flag, mode) in [
-            ("--dry-run", WriteMode::DryRun),
-            ("-n", WriteMode::DryRun),
-            ("--yes", WriteMode::Yes),
-            ("-y", WriteMode::Yes),
+        assert_eq!(
+            parse(&[
+                "save",
+                "--shared-selector",
+                "/robot/*",
+                "robot.yaml",
+                "/robot/controller",
+                "--parameter",
+                "gain",
+                "-n"
+            ]),
+            Ok(Command::Write {
+                path: "robot.yaml",
+                target: "/robot/controller",
+                direction: write::Direction::SaveShared,
+                scope: write::Scope::SharedParameter {
+                    name: "gain".into(),
+                    selector: "/robot/*".into()
+                },
+                mode: WriteMode::DryRun,
+            })
+        );
+        for invalid in [
+            vec![
+                "apply",
+                "robot.yaml",
+                "/robot/controller",
+                "--shared-selector",
+                "/robot/*",
+                "--parameter",
+                "gain",
+            ],
+            vec![
+                "save",
+                "robot.yaml",
+                "/robot/controller",
+                "--shared-selector",
+                "/robot/*",
+            ],
+            vec![
+                "save",
+                "robot.yaml",
+                "/robot/controller",
+                "--shared-selector",
+                "/robot/controller",
+                "--parameter",
+                "gain",
+            ],
+            vec![
+                "save",
+                "robot.yaml",
+                "/robot/controller",
+                "--parameter",
+                "gain",
+                "--parameter",
+                "gain",
+            ],
+            vec![
+                "save",
+                "robot.yaml",
+                "/robot/controller",
+                "--parameter",
+                "-y",
+            ],
         ] {
-            assert_eq!(
-                parse(&["save", "robot.yaml", "/robot/controller", flag]),
-                Ok(Command::Save("robot.yaml", "/robot/controller", mode))
-            );
-            assert_eq!(
-                parse(&["save", flag, "robot.yaml", "/robot/controller"]),
-                Ok(Command::Save("robot.yaml", "/robot/controller", mode))
-            );
+            assert!(parse(&invalid).is_err(), "{invalid:?}");
         }
         assert!(parse(&["save", "robot.yaml", "/robot/controller", "-n", "-y"]).is_err());
         assert!(parse(&["apply", "robot.yaml", "/robot/controller", "-n", "-y"]).is_err());

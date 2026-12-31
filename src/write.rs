@@ -1,4 +1,4 @@
-//! Shared write execution and typed TUI preview plans. No terminal I/O.
+//! Shared write execution and typed CLI/TUI preview plans. No terminal I/O.
 use crate::{
     DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names,
     files, fqn, local_ros, preview, read_live, render, save,
@@ -85,14 +85,35 @@ impl Plan {
         scope: Scope,
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        Self::prepare_impl(path, target, direction, scope, Some(expected_effective))
+    }
+
+    pub(super) fn prepare_cli(
+        path: &Path,
+        target: &str,
+        direction: Direction,
+        scope: Scope,
+    ) -> Result<Self> {
+        Self::prepare_impl(path, target, direction, scope, None).map(|(plan, _)| plan)
+    }
+
+    fn prepare_impl(
+        path: &Path,
+        target: &str,
+        direction: Direction,
+        scope: Scope,
+        expected_effective: Option<bool>,
+    ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
         let shared_selector = match (&scope, direction) {
             (Scope::SharedParameter { selector, .. }, Direction::SaveShared)
-                if expected_effective =>
+                if expected_effective != Some(false) =>
             {
                 Some(selector.as_str())
             }
             (Scope::SharedParameter { .. }, _) | (_, Direction::SaveShared) => {
-                return Err("shared Save requires an explicit shared parameter detail".into());
+                return Err(
+                    "shared Save requires an explicit shared parameter and selector".into(),
+                );
             }
             _ => None,
         };
@@ -105,8 +126,16 @@ impl Plan {
             Source::Save(s) => s.text(),
         };
         let (values, effective, origins) = preview::read_tui_text(text, target)?;
-        if effective != expected_effective {
+        if expected_effective.is_some_and(|expected| effective != expected) {
             return Err("YAML mode changed since comparison; refresh first".into());
+        }
+        if shared_selector.is_some() && !effective {
+            return Err("shared Save requires a wildcard YAML source".into());
+        }
+        if let Scope::SharedParameter { name, selector } = &scope {
+            if origins.get(name) != Some(selector) {
+                return Err("selected parameter does not have the requested winning shared origin; file not saved".into());
+            }
         }
         let file = values
             .into_iter()
@@ -121,10 +150,15 @@ impl Plan {
         )?;
         let (names, values) = read_live(&mut executor, &node, target, &graph)?;
         let live: Parameters = names.into_iter().zip(values).collect();
-        let mut rows = compare::comparison_rows(&file, &live)?;
-        for row in &mut rows {
-            row.origin = origins.get(&row.name).cloned();
-        }
+        let rows = if expected_effective.is_some() {
+            let mut rows = compare::comparison_rows(&file, &live)?;
+            for row in &mut rows {
+                row.origin = origins.get(&row.name).cloned();
+            }
+            rows
+        } else {
+            Vec::new()
+        };
         // Restrict plan, live recheck and apply readback to the exact scope.
         // Save still validates the entire candidate YAML typed map and source bytes.
         let file = scope.file_parameters(file)?;
@@ -248,14 +282,14 @@ impl Plan {
                 change.name
             )?;
             // Keep the whole plan inspectable within the TUI scroll range.
-            if description.len() > 32 * 1024 {
+            if expected_effective.is_some() && description.len() > 32 * 1024 {
                 return Err(
                     "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
                 );
             }
         }
         writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
-        if description.len() > 32 * 1024 {
+        if expected_effective.is_some() && description.len() > 32 * 1024 {
             return Err(
                 "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
             );
@@ -289,6 +323,19 @@ impl Plan {
     }
     pub(super) fn description(&self) -> &str {
         &self.description
+    }
+
+    pub(super) fn array_resize(&self) -> bool {
+        self.direction != Direction::Apply && save::has_resize(&self.file, &self.changes)
+    }
+
+    pub(super) fn write_cli_values(&self, out: impl std::io::Write) -> Result<()> {
+        let original = if self.direction == Direction::Apply {
+            &self.live
+        } else {
+            &self.file
+        };
+        apply::write_plan(&self.changes, original, out)
     }
 
     // Consume the exact reviewed plan; never re-plan or retry after confirmation.

@@ -92,15 +92,16 @@ candidate, followed by native effective resolution and attribution for the
 target. The existing source identity/byte and live rechecks, atomic replacement,
 and confirmation apply. Shared definitions, other nodes' effective values,
 and live ROS parameters remain unchanged. The external editor shortcut
-remains disabled for wildcard files. The CLI Apply/Save/Preview exact-only
-subset is unchanged.
+remains disabled for wildcard files. CLI Apply and Save use the same effective
+write plans; CLI Preview remains exact-selector only.
 
 ### Explicit shared selector Save
 
 From the details of a different, same-type parameter with a verified
 winning **shared selector**, press uppercase `S` (Shift+s). Ordinary `s`
 continues to save to the selected concrete node only. Shared Save is never
-available from the list or for an exact/unknown winning origin.
+available from the list or for an exact/unknown winning origin. The same
+operation is available through [explicit shared CLI Save](cli.md#explicit-shared-save).
 
 The confirmation shows the original shared selector, selected live node,
 one parameter's before/after values, currently visible nodes whose effective

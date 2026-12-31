@@ -1,7 +1,7 @@
 # Command-line usage
 
 Commands assume `anbai` is on your PATH; see [installation](installation.md).
-All command targets use exact fully qualified node names. The read-only CLI comparison and TUI effective view additionally support
+All command targets use exact fully qualified node names. CLI comparison, Apply, Save, and the TUI effective view additionally support
 ROS node selectors containing wildcards in YAML.
 
 Use `anbai --version` (or `anbai -V`) to identify the installed version.
@@ -91,11 +91,12 @@ contribute values in file order;
 a later matching selector overrides the same parameter name (an exact selector
 does not automatically take priority). If no selector matches, comparison
 fails. Other restrictions remain, including plain keys, unique flattened
-origins per selector, and no aliases or anchors. Wildcards are not yet
-accepted by CLI Apply, Save or Preview; the [TUI effective view](tui.md#wildcard-selectors-node-only)
-allows explicit Apply and concrete-node-only Save, but disables editor shortcuts
-for wildcard files. There is no implicit write to shared wildcard definitions. An explicit shared
-Save is available only in a verified parameter detail in the TUI.
+origins per selector, and no aliases or anchors. CLI Apply and Save use the same
+native effective resolution as the TUI. Preview remains exact-selector only.
+Ordinary Save never adds new selectors or keys and never modifies a shared
+definition. Shared Save must explicitly identify one parameter and its
+winning shared selector.
+
 
 Output is sorted by name with four tab-separated fields:
 quoted parameter name, comparison result, file type/value, live type/value.
@@ -128,10 +129,12 @@ anbai apply robot.yaml /robot/controller --dry-run
 anbai apply robot.yaml /robot/controller --yes
 ```
 
-The same single-file, exact-selector YAML subset is used. All file parameters
+The same single-file YAML subset is used, including native wildcard resolution. All effective file parameters
 must already exist on the live node with the same ROS type; a missing name,
 NOT_SET or a type mismatch refuses the entire plan. Live-only parameters are
-not included. Matching file values are omitted from the request.
+not included. Matching file values are omitted from the request. Add `--parameter NAME` to
+restrict the entire plan and verification to one existing effective parameter.
+The same option is available for Save.
 `--dry-run` (`-n`) shows the proposed old/new values without writing.
 By default a nonempty plan is shown and confirmation is requested only
 when both stdin and stdout are terminals. Only an explicit `y` or `yes`
@@ -206,3 +209,25 @@ constitute compare-and-swap. A concurrent editor, directory movement or
 node change after the last check can still race. Do not simultaneously edit
 or replace the file while saving. An existing open descriptor can continue
 to refer to the previous inode. No autosync, watcher, crash-recovery, multi-file transaction or nonlocal filesystem guarantee is provided.
+
+## Explicit shared Save
+
+```sh
+anbai save robot.yaml /robot/controller --parameter gain --shared-selector '/robot/*' --dry-run
+```
+
+Ordinary Save updates only existing, winning exact definitions. If a changed
+parameter has a shared origin, ordinary Save rejects the entire plan without
+adding a new selector or key. Select a single exact-winning parameter with
+`--parameter NAME` if appropriate.
+
+To update an existing shared definition, explicitly provide both
+`--parameter NAME` and `--shared-selector PATTERN` to `save`. The selector must
+contain a whole-token wildcard and be the verified winning definition for the
+concrete live target. Quote the pattern in the shell. The shared operation
+cannot change more than one parameter, add keys, or write live ROS values.
+It uses the same [bounded graph impact audit](tui.md#explicit-shared-selector-save)
+and rechecks as the TUI, including future-node warnings and refusal on graph
+or input drift. Inspect the audit with `--dry-run` before saving. Default
+confirmation requires a terminal; `--yes` explicitly authorizes the requested
+shared operation and still prints its audited scope before writing.
