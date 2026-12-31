@@ -78,21 +78,13 @@ and source/live rechecks as exact-only files. A changed file mode or unknown
 source attribution rejects the plan. The YAML is never changed and no request
 is sent to other nodes.
 
-Save (`s`) is the opposite direction: save the live values for the chosen
-concrete node, **never** a shared definition. The confirmation explicitly names
-the selected node, the before/after values, and whether it will:
-
-- edit the winning exact selector in place, preserving unrelated source bytes; or
-- append a new, unique exact selector after the wildcard declarations when
-  no exact selector for the concrete node exists. Only changed parameters
-  are written into the new block.
-
-If the target already has an exact selector but a changed parameter is won
-by a shared selector, Save refuses rather than adding duplicate selectors,
-reordering declarations, or changing the shared value. Select an exact-winning
-parameter in the detail view to save it individually; an all-parameter plan
-fails as a whole if any changed parameter is unsupported. Use the editor
-outside anbai for more complex restructuring.
+Save (`s`) updates only existing parameters whose winning declaration is the
+selected concrete node's exact selector, preserving unrelated source bytes.
+It never adds selectors or parameters, reorders declarations, or changes a
+shared value implicitly. If any changed parameter is defined by a shared
+selector, an all-parameter plan fails as a whole. Select an exact-winning
+parameter in the detail view to save it individually. Use the editor outside
+anbai to explicitly restructure the YAML.
 
 The entire typed selector map and selector order are validated for the
 candidate, followed by native effective resolution and attribution for the

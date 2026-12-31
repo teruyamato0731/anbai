@@ -116,16 +116,16 @@ impl Plan {
         if effective && file.keys().any(|name| !origins.contains_key(name)) {
             return Err("Effective YAML source attribution is unknown; no write".into());
         }
-        let (changes, candidate, original, append) = match &source {
-            Source::Apply(_) => (apply::plan(&file, &live)?, None, &live, false),
+        let (changes, candidate, original) = match &source {
+            Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
             Source::Save(s) => {
                 let changes = save::plan(&file, &live)?;
-                let (candidate, append) = if effective {
+                let candidate = if effective {
                     preview::save_effective_candidate(s.text(), target, &changes)?
                 } else {
-                    (preview::save_candidate(s.text(), target, &changes)?, false)
+                    preview::save_candidate(s.text(), target, &changes)?
                 };
-                (changes, Some(candidate), &file, append)
+                (changes, Some(candidate), &file)
             }
         };
         let mut description = String::new();
@@ -140,11 +140,7 @@ impl Plan {
                     &mut description,
                     "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
                 )?;
-                if append {
-                    writeln!(&mut description, "Append exact selector: {target}")?;
-                } else {
-                    writeln!(&mut description, "Update winning exact selector: {target}")?;
-                }
+                writeln!(&mut description, "Update winning exact selector: {target}")?;
                 writeln!(
                     &mut description,
                     "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
@@ -160,7 +156,7 @@ impl Plan {
         if let Scope::Parameter(name) = &scope {
             writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
         }
-        if direction == Direction::Save && !append && save::has_resize(&file, &changes) {
+        if direction == Direction::Save && save::has_resize(&file, &changes) {
             writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
         }
         for change in &changes {

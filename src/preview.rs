@@ -805,28 +805,6 @@ fn collect_edits(
     Ok(())
 }
 
-// Generate canonical tokens only for a new, concrete override. Existing
-// source locations are edited through collect_edits, never reserialized.
-fn override_token(value: &Value) -> Result<String> {
-    let scalar = |value: &Value| {
-        save_token(
-            value,
-            if matches!(value, Value::String(_)) {
-                ScalarStyle::DoubleQuoted
-            } else {
-                ScalarStyle::Plain
-            },
-        )
-    };
-    match value {
-        Value::Array(kind, members) if matches!(*kind, 6..=9) && !members.is_empty() => {
-            let tokens = members.iter().map(scalar).collect::<Result<Vec<_>>>()?;
-            Ok(format!("[{}]", tokens.join(", ")))
-        }
-        _ => scalar(value),
-    }
-}
-
 fn typed_selectors(path: &Path, origins: &Origins) -> Result<Values> {
     origins
         .iter()
@@ -840,19 +818,17 @@ fn typed_selectors(path: &Path, origins: &Origins) -> Result<Values> {
         .collect()
 }
 
-// Save only to a concrete selector. A winning exact value can be edited
-// in place. If no exact selector exists, append one after all shared
-// definitions. Never edit or reorder a wildcard declaration, or create a
-// duplicate exact selector when an existing one is shadowed.
+// Save only existing, winning exact values. Never add a selector or parameter,
+// change declaration order, or edit a shared declaration implicitly.
 pub(super) fn save_effective_candidate(
     source: &str,
     target: &str,
     changes: &[Parameter],
-) -> Result<(String, bool)> {
+) -> Result<String> {
     if !valid_fqn(target) {
         return Err("Save requires a concrete fully qualified node name".into());
     }
-    let (before_origins, mut expected_order) = ordered_selector_origins(source, true)?;
+    let (before_origins, expected_order) = ordered_selector_origins(source, true)?;
     if !before_origins.keys().any(|key| !valid_fqn(key)) {
         return Err("expected a wildcard source".into());
     }
@@ -861,15 +837,13 @@ pub(super) fn save_effective_candidate(
         return Err("Effective YAML source attribution is unknown; file not saved".into());
     }
     if changes.is_empty() {
-        return Ok((source.to_owned(), false));
+        return Ok(source.to_owned());
     }
     let scratch = Scratch::new()?;
     let before = scratch.0.join("before.yaml");
     let after = scratch.0.join("after.yaml");
     fs::write(&before, source)?;
     let mut expected = typed_selectors(&before, &before_origins)?;
-    let append = !before_origins.contains_key(target);
-    let mut additions = BTreeMap::new();
     let mut edits = Vec::new();
     let mut seen = BTreeSet::new();
 
@@ -889,58 +863,25 @@ pub(super) fn save_effective_candidate(
         if old == &new || !same_type {
             return Err("invalid save edit type or unchanged value".into());
         }
-        if append {
-            additions.insert(name.clone(), new.clone());
-        } else {
-            if winners.get(name).is_none_or(|winner| winner != target) {
-                return Err(format!(
-                    "parameter {name:?} is defined by a shared selector and an exact selector already exists; file not saved"
-                )
-                .into());
-            }
-            let location = before_origins[target]
-                .get(name)
-                .ok_or("missing exact source origin")?;
-            collect_edits(source, location, old, &new, &mut edits)?;
-            expected
-                .get_mut(target)
-                .ok_or("missing exact selector")?
-                .insert(name.clone(), new.clone());
+        if winners.get(name).is_none_or(|winner| winner != target) {
+            return Err(format!(
+                "parameter {name:?} is defined by a shared selector; ordinary Save never adds an exact override or changes a shared definition; file not saved"
+            )
+            .into());
         }
+        let location = before_origins
+            .get(target)
+            .and_then(|locations| locations.get(name))
+            .ok_or("missing exact source origin")?;
+        collect_edits(source, location, old, &new, &mut edits)?;
+        expected
+            .get_mut(target)
+            .ok_or("missing exact selector")?
+            .insert(name.clone(), new.clone());
         expected_effective.insert(name.clone(), new);
     }
 
-    let candidate = if append {
-        let newline = if source.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let mut candidate = source.to_owned();
-        if !candidate.ends_with('\n') {
-            candidate.push_str(newline);
-        }
-        candidate.push_str(target);
-        candidate.push(':');
-        candidate.push_str(newline);
-        candidate.push_str("  ros__parameters:");
-        candidate.push_str(newline);
-        for (name, value) in &additions {
-            candidate.push_str("    ");
-            candidate.push_str(name);
-            candidate.push_str(": ");
-            candidate.push_str(&override_token(value)?);
-            candidate.push_str(newline);
-            if candidate.len() > MAX_BYTES {
-                return Err("candidate too large".into());
-            }
-        }
-        expected_order.push(target.to_owned());
-        expected.insert(target.to_owned(), additions);
-        candidate
-    } else {
-        replace_many(source, edits)?
-    };
+    let candidate = replace_many(source, edits)?;
     let (after_origins, after_order) = ordered_selector_origins(&candidate, true)?;
     fs::write(&after, &candidate)?;
     // The entire ordered, typed selector map is preserved except for the
@@ -961,7 +902,7 @@ pub(super) fn save_effective_candidate(
             "candidate effective values differ from intended values; file not saved".into(),
         );
     }
-    Ok((candidate, append))
+    Ok(candidate)
 }
 
 pub(super) fn save_candidate(source: &str, target: &str, changes: &[Parameter]) -> Result<String> {
@@ -1079,17 +1020,26 @@ mod tests {
     }
 
     #[test]
-    fn effective_save_appends_only_unique_exact_override() {
-        let source = "/robot/**:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7";
-        let (candidate, append) =
-            save_effective_candidate(source, "/robot/controller", &[double_change("gain", 2.0)])
+    fn effective_save_updates_only_existing_winning_exact_value() {
+        let shared = "/robot/**:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7\n";
+        assert!(
+            save_effective_candidate(shared, "/robot/controller", &[double_change("gain", 2.0)])
+                .is_err()
+        );
+        assert_eq!(
+            save_effective_candidate(shared, "/robot/controller", &[]).unwrap(),
+            shared
+        );
+        let source =
+            format!("{shared}/robot/controller:\n  ros__parameters:\n    gain: 2.0 # exact\n");
+        let candidate =
+            save_effective_candidate(&source, "/robot/controller", &[double_change("gain", 3.0)])
                 .unwrap();
-        assert!(append);
         assert_eq!(
             candidate,
-            format!("{source}\n/robot/controller:\n  ros__parameters:\n    gain: 2.0\n")
+            source.replace("gain: 2.0 # exact", "gain: 3.0 # exact")
         );
-        let old = read_effective_text(source, "/robot/sibling").unwrap();
+        let old = read_effective_text(&source, "/robot/sibling").unwrap();
         assert_eq!(
             read_effective_text(&candidate, "/robot/sibling").unwrap(),
             old
@@ -1097,18 +1047,10 @@ mod tests {
         assert_eq!(
             read_effective_text(&candidate, "/robot/controller").unwrap(),
             BTreeMap::from([
-                ("gain".into(), Value::Double(2.0_f64.to_bits())),
+                ("gain".into(), Value::Double(3.0_f64.to_bits())),
                 ("other".into(), Value::Int(7)),
             ])
         );
-        let (updated, append) = save_effective_candidate(
-            &candidate,
-            "/robot/controller",
-            &[double_change("gain", 3.0)],
-        )
-        .unwrap();
-        assert!(!append);
-        assert_eq!(updated, candidate.replace("gain: 2.0", "gain: 3.0"));
     }
 
     #[test]
