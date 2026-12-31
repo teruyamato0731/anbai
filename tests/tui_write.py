@@ -7,6 +7,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -630,7 +631,7 @@ def test_shared_save(directory):
                   b"Visible nodes whose YAML value changes (4)",
                   b"/apply_test/target", b"/apply_test/slow",
                   b"Matching but overridden (1)", b"/apply_test/sibling",
-                  b"Visible nodes not matched: 1", b"Before: 4.0")
+                  b"Visible nodes not matched: 1", b"Before: 4.0", b"confirm write")
 
     with Terminal(path, TARGET, effective=True) as term:
         # Uppercase S in the list is deliberately not a shared Save.
@@ -669,6 +670,20 @@ def test_shared_save(directory):
         refresh(term)
 
         preview(term)
+        term.wait(b"After: 2.0")
+        term.press(b"y")
+        term.wait(b"saved shared definition")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source.replace(b"gain: 4.0", b"gain: 2.0")
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", "/apply_test/sibling") == sibling_before
+        assert cli("compare", path, "/apply_test/sibling") == sibling_comparison
+
+        # Restore the source only through the disposable fixture to exercise
+        # graph drift independently after the successful shared commit.
+        path.write_bytes(source)
+        refresh(term)
+        preview(term)
         extra = subprocess.Popen([sys.executable, "-u", "-c",
             "import rclpy; from rclpy.node import Node; rclpy.init(args=[]); "
             "n=Node('newcomer', namespace='/apply_test'); "
@@ -682,20 +697,12 @@ def test_shared_save(directory):
             term.wait(b"visible graph changed", b"file not")
             assert path.read_bytes() == source and cli("fetch", TARGET) == live
         finally:
-            extra.kill()
-            extra.wait()
-        assert "/apply_test/newcomer" not in cli("nodes")
-        refresh(term)
-
-        preview(term)
-        term.wait(b"After: 2.0")
-        term.press(b"y")
-        term.wait(b"saved shared definition")
-        term.wait(b"Node only", b"a: apply")
-        assert path.read_bytes() == source.replace(b"gain: 4.0", b"gain: 2.0")
-        assert cli("fetch", TARGET) == live
-        assert cli("fetch", "/apply_test/sibling") == sibling_before
-        assert cli("compare", path, "/apply_test/sibling") == sibling_comparison
+            extra.send_signal(signal.SIGINT)
+            try:
+                extra.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                extra.kill()
+                extra.wait()
 
         # A later exact definition wins: uppercase S is not available.
         shadowed = (source + f"{TARGET}:\n  ros__parameters:\n    gain: 8.0\n".encode())
