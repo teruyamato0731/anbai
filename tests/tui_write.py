@@ -536,25 +536,32 @@ def test_wildcard_save(directory):
     with Terminal(path, TARGET, effective=True) as term:
         # No exact selector exists. Ordinary Save must not create one.
         term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        term.wait(b"No changes; shared parameters skipped", b"Skipped shared parameters (2)")
+        term.press(b"y")
+        assert path.read_bytes() == shared
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == shared and cli("fetch", TARGET) == before
 
-        # A manually defined exact gain is allowed, but the differing shared
-        # label still prevents an all-parameter Save. No parameter is added.
+        # Bulk Save applies exact gain, explicitly skipping the differing shared label.
         partial = shared + (f"{TARGET}:\n  ros__parameters:\n"
                             '    gain: 4.0 # exact\n').encode()
         path.write_bytes(partial)
         refresh(term)
-        term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
-        assert path.read_bytes() == partial and cli("fetch", TARGET) == before
+        preview(term, b"Skipped shared parameters (1)", b'"label" (/apply_test/*)')
+        term.press(b"y")
+        term.wait(b"saved 1 parameter(s)")
+        term.wait(b"Node only", b"s: save")
+        assert path.read_bytes() == partial.replace(b"gain: 4.0 # exact", b"gain: 1.0 # exact")
+        assert cli("fetch", TARGET) == before
+        assert cli("compare", path, sibling) == sibling_comparison
 
         # Provide existing exact definitions for both changed parameters.
         source = partial + b'    label: "shared" # exact\n'
         path.write_bytes(source)
         refresh(term)
         preview(term, b"Update winning exact selector: /apply_test/target",
-                b"Scope: all effective parameters for this node only")
+                b"Scope: winning exact definitions only")
         term.press(b"n")
         term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == before
@@ -616,7 +623,9 @@ def test_wildcard_save(directory):
         path.write_bytes(shadowed)
         refresh(term)
         term.press(b"s")
-        term.wait(b"Plan rejected", b"shared selector", b"file not saved")
+        term.wait(b"No changes; shared parameters skipped", b"Skipped shared parameters (2)")
+        term.press(b"n")
+        term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
         assert cli("fetch", sibling) == sibling_before
 
@@ -642,8 +651,8 @@ def test_shared_save(directory):
         term.press(b"/\x15gain\r")
         term.wait(b"Find: /gain")
         term.press(b"\r")
-        term.wait(b"Details (node only)", b"S: save shared", b"Defined by: /apply_test/*")
-        term.press(b"S")
+        term.wait(b"Details (node only)", b"s: save shared", b"Defined by: /apply_test/*")
+        term.press(b"s")
         term.wait(b"CONFIRM Shared Save", b"Shared selector: /apply_test/*",
                   b"Future matching nodes may also be affected",
                   b"Visible nodes whose YAML value changes (4)",
@@ -664,9 +673,31 @@ def test_shared_save(directory):
         assert path.read_bytes() == source
         term.resize(110, 26)
         term.wait(b"confirm write")
+        term.press(b"\r")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source
+        preview(term)
         term.press(b"n")
         term.wait(b"Node only", b"a: apply")
         assert path.read_bytes() == source and cli("fetch", TARGET) == target_before
+
+        # A changed winning origin prevents shared preparation, keeps
+        # the parameter details open, and allows a fresh Apply preview.
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"Defined by: /apply_test/*")
+        changed_origin = source + f"{TARGET}:\n  ros__parameters:\n    gain: 8.0\n".encode()
+        path.write_bytes(changed_origin)
+        term.press(b"s")
+        term.wait(b"Details (node only)", b"Plan rejected", b"no write")
+        term.press(b"a")
+        term.wait(b"CONFIRM Apply", b'Scope: parameter "gain" only', b"8.0")
+        term.press(b"n")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == changed_origin and cli("fetch", TARGET) == target_before
+        path.write_bytes(source)
+        refresh(term)
 
         # Stale source, live input, and graph are independently refused.
         preview(term)
@@ -730,7 +761,7 @@ def test_shared_save(directory):
         term.wait(b"Find: /gain")
         term.press(b"\r")
         term.wait(b"Details (node only)", b"Defined by: /apply_test/target")
-        assert "S: save shared" not in term.screen.text()
+        assert "s: save shared" not in term.screen.text()
         term.press(b"S")
         term.wait(b"Details (node only)")
         assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
