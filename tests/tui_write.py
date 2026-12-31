@@ -137,11 +137,13 @@ class Terminal:
             for token in tokens
         )
 
-    def wait(self, *tokens):
+    def wait(self, *tokens, alternatives=()):
+        groups = (tokens, *alternatives)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if self.contains(tokens):
-                return
+            for index, group in enumerate(groups):
+                if self.contains(group):
+                    return index
             if select.select([self.master], [], [], 0.1)[0]:
                 try:
                     data = os.read(self.master, 8192)
@@ -155,9 +157,10 @@ class Terminal:
                     if exc.errno == errno.EIO:
                         break
                     raise
-            if self.contains(tokens):
-                return
-        raise AssertionError(f"Missing {tokens!r}; screen:\n{self.screen.text()}\ninput tail: {self.transcript[-3000:]!r}")
+            for index, group in enumerate(groups):
+                if self.contains(group):
+                    return index
+        raise AssertionError(f"Missing {groups!r}; screen:\n{self.screen.text()}\ninput tail: {self.transcript[-3000:]!r}")
 
     def press(self, key):
         self.transcript.clear()
@@ -718,10 +721,26 @@ def test_shared_save(directory):
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         refresh(term)
 
-        preview(term)
-        term.wait(b"After: 2.0")
-        term.press(b"y")
-        term.wait(b"saved shared definition")
+        # Real DDS discovery may transiently lose a fixture node. Such
+        # a reviewed graph change must fail closed, not be bypassed by
+        # production code. For the successful-write test only, explicitly
+        # refresh and review a new plan (bounded to three attempts).
+        for attempt in range(3):
+            preview(term)
+            term.wait(b"After: 2.0")
+            term.press(b"y")
+            outcome = term.wait(
+                b"saved shared definition",
+                alternatives=((b"visible graph changed", b"file not saved"),),
+            )
+            if outcome == 0:
+                break
+            assert path.read_bytes() == source and cli("fetch", TARGET) == live
+            assert cli("fetch", "/apply_test/sibling") == sibling_before
+            print(f"Graph changed before shared test commit; explicit fresh review {attempt + 1}", flush=True)
+            refresh(term)
+        else:
+            raise AssertionError("Shared Save never obtained a stable reviewed graph")
         term.wait(b"Node only", b"a: apply")
         assert path.read_bytes() == source.replace(b"gain: 4.0", b"gain: 2.0")
         assert cli("fetch", TARGET) == live
