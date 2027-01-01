@@ -91,15 +91,16 @@ pub(super) struct Plan {
     skipped_shared: usize,
 }
 
-// A TUI review shows a definition once, followed by its actual value changes
-// and visible impact. It is derived from the same verified candidate used for
-// commit, not a separate matcher or a second planning pass.
-fn compact_shared_review(
+// TUI saves use the same compact value list. Shared changes additionally show
+// each verified winning definition and its visible impact; the review is
+// derived from the actual candidate, never a second planning pass.
+fn compact_save_review(
     path: &Path,
     target: &str,
     file: &Parameters,
     changes: &[Parameter],
-    impact: &preview::SharedCandidate,
+    impact: Option<&preview::SharedCandidate>,
+    skipped: &[(String, String)],
 ) -> Result<String> {
     let mut description = String::new();
     let mut pending: BTreeMap<_, _> = changes
@@ -107,10 +108,10 @@ fn compact_shared_review(
         .map(|change| (change.name.as_str(), &change.value))
         .collect();
     if pending.len() != changes.len() {
-        return Err("duplicate changes in shared review; file not saved".into());
+        return Err("duplicate changes in Save review; file not saved".into());
     }
     writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
-    if impact.impacts.iter().any(|group| group.selector != target) {
+    if impact.is_some_and(|review| review.impacts.iter().any(|group| group.selector != target)) {
         writeln!(
             &mut description,
             "Warning: Visible nodes only; future matching nodes may be affected."
@@ -120,47 +121,79 @@ fn compact_shared_review(
     if save::has_resize(file, changes) {
         writeln!(&mut description, "Warning: {}", save::RESIZE_WARNING)?;
     }
-    for group in &impact.impacts {
-        let shared = group.selector != target;
-        writeln!(
-            &mut description,
-            "\n{}: {}",
-            if shared { "Shared" } else { "Exact" },
-            group.selector
-        )?;
-        for name in &group.parameters {
-            let value = pending
-                .remove(name.as_str())
-                .ok_or("missing or repeated change in shared review; file not saved")?;
-            let (_, before) = render(file.get(name).ok_or("missing original parameter")?)?;
-            let (_, after) = render(value)?;
-            writeln!(&mut description, "  {name}: {before} → {after}")?;
-        }
-        // An exact selector identifies its only affected node already.
-        if shared {
+    if let Some(impact) = impact {
+        for group in &impact.impacts {
+            let shared = group.selector != target;
             writeln!(
                 &mut description,
-                "  Affected ({}): {}",
-                group.affected.len(),
-                group.affected.join(", ")
+                "\n{}{}",
+                group.selector,
+                if shared { "  [shared]" } else { "" }
             )?;
-            if !group.overridden.is_empty() {
+            for name in &group.parameters {
+                let value = pending
+                    .remove(name.as_str())
+                    .ok_or("missing or repeated change in shared review; file not saved")?;
+                append_save_value(&mut description, file, name, value)?;
+            }
+            // An exact selector identifies its only affected node already.
+            if shared {
                 writeln!(
                     &mut description,
-                    "  Overridden ({}): {}",
-                    group.overridden.len(),
-                    group.overridden.join(", ")
+                    "  Affected ({}): {}",
+                    group.affected.len(),
+                    group.affected.join(", ")
                 )?;
-            }
-            if group.unmatched != 0 {
-                writeln!(&mut description, "  Unmatched: {}", group.unmatched)?;
+                if !group.overridden.is_empty() {
+                    writeln!(
+                        &mut description,
+                        "  Overridden ({}): {}",
+                        group.overridden.len(),
+                        group.overridden.join(", ")
+                    )?;
+                }
+                if group.unmatched != 0 {
+                    writeln!(&mut description, "  Unmatched: {}", group.unmatched)?;
+                }
             }
         }
+    } else if !changes.is_empty() {
+        writeln!(&mut description)?;
+        for (name, value) in std::mem::take(&mut pending) {
+            append_save_value(&mut description, file, name, value)?;
+        }
+    }
+    if !skipped.is_empty() {
+        writeln!(
+            &mut description,
+            "\nSkipped shared parameters ({}):",
+            skipped.len()
+        )?;
+        let mut by_origin = BTreeMap::<_, Vec<_>>::new();
+        for (name, origin) in skipped {
+            by_origin.entry(origin).or_default().push(name.as_str());
+        }
+        for (origin, names) in by_origin {
+            writeln!(&mut description, "  {origin}: {}", names.join(", "))?;
+        }
+        writeln!(&mut description, "Shift+S: review all definitions")?;
     }
     if !pending.is_empty() {
-        return Err("shared review is incomplete; file not saved".into());
+        return Err("Save review is incomplete; file not saved".into());
     }
     Ok(description)
+}
+
+fn append_save_value(
+    description: &mut String,
+    file: &Parameters,
+    name: &str,
+    value: &ParameterValue,
+) -> Result<()> {
+    let (_, before) = render(file.get(name).ok_or("missing original parameter")?)?;
+    let (_, after) = render(value)?;
+    writeln!(description, "  {name}: {before} → {after}")?;
+    Ok(())
 }
 
 impl Plan {
@@ -325,10 +358,15 @@ impl Plan {
             }
         };
         // Keep CLI dry-run output and confirmation semantics unchanged.
-        let description = if expected_effective.is_some()
-            && let Some(impact) = &shared_impact
-        {
-            compact_shared_review(path, target, &file, &changes, impact)?
+        let description = if expected_effective.is_some() && direction != Direction::Apply {
+            compact_save_review(
+                path,
+                target,
+                &file,
+                &changes,
+                shared_impact.as_ref(),
+                &skipped,
+            )?
         } else {
             let mut description = String::new();
             if effective {
@@ -832,10 +870,17 @@ mod tests {
                 },
             ],
         };
-        let text = compact_shared_review(Path::new("robot.yaml"), target, &file, &changes, &impact)
-            .unwrap();
-        assert_eq!(text.matches("Shared: /robot/*").count(), 1);
-        assert_eq!(text.matches("Exact: /robot/controller").count(), 1);
+        let text = compact_save_review(
+            Path::new("robot.yaml"),
+            target,
+            &file,
+            &changes,
+            Some(&impact),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(text.matches("/robot/*  [shared]").count(), 1);
+        assert_eq!(text.matches("\n/robot/controller\n").count(), 1);
         assert!(text.contains("gain: 1 → 4\n  scale: 2 → 5"));
         assert!(text.contains("exact: 3 → 6"));
         assert!(text.contains("Affected (2): /robot/controller, /robot/drive"));
@@ -847,9 +892,51 @@ mod tests {
         assert!(text.contains("YAML only; no live ROS writes."));
         impact.impacts[0].parameters.pop();
         assert!(
-            compact_shared_review(Path::new("robot.yaml"), target, &file, &changes, &impact)
-                .is_err()
+            compact_save_review(
+                Path::new("robot.yaml"),
+                target,
+                &file,
+                &changes,
+                Some(&impact),
+                &[]
+            )
+            .is_err()
         );
+    }
+
+    #[test]
+    fn compact_exact_save_has_no_redundant_impact_and_groups_skipped_shared() {
+        let target = "/robot/controller";
+        let file = Parameters::from([("gain".into(), value(1))]);
+        let changes = [Parameter {
+            name: "gain".into(),
+            value: value(2),
+        }];
+        let skipped = [
+            ("label".into(), "/robot/*".into()),
+            ("scale".into(), "/robot/*".into()),
+        ];
+        let text = compact_save_review(
+            Path::new("robot.yaml"),
+            target,
+            &file,
+            &changes,
+            None,
+            &skipped,
+        )
+        .unwrap();
+        assert!(text.contains("File: \"robot.yaml\""));
+        assert_eq!(text.matches(target).count(), 1);
+        assert!(text.contains("gain: 1 → 2"));
+        assert!(text.contains("Skipped shared parameters (2):\n  /robot/*: label, scale"));
+        assert!(text.contains("Shift+S: review all definitions"));
+        assert!(!text.contains("Affected"));
+        assert!(!text.contains("Warning: Visible"));
+        let plain =
+            compact_save_review(Path::new("robot.yaml"), target, &file, &changes, None, &[])
+                .unwrap();
+        assert!(!plain.contains("Skipped"));
+        assert!(!plain.contains("Defined by"));
     }
 
     #[test]
