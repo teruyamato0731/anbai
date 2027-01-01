@@ -178,9 +178,12 @@ class Terminal:
 
     def prepare(self, direction):
         self.press(b"a" if direction == "apply" else b"s")
-        self.wait(b"CONFIRM", b"Apply:" if direction == "apply" else b"Save:",
-                  b"Before", b"After", b"confirm write",
-                  b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
+        if direction == "apply":
+            self.wait(b"CONFIRM", b"Apply:", b"Before", b"After",
+                      b"confirm write", b"File YAML -> Live ROS")
+        else:
+            self.wait(b"CONFIRM", b"Save:", "→".encode(),
+                      b"YAML only; no live ROS writes.", b"confirm write", b"File YAML <- Live ROS")
 
     def __enter__(self):
         try:
@@ -371,7 +374,8 @@ def test(directory):
         term.press(b"\r")
         term.wait(b"Parameter details", b"label", b"a: apply this", b"s: save this")
         term.prepare("save")
-        term.wait(b"1 parameter(s)", b'Scope: parameter "label" only')
+        term.wait(b"1 parameter(s)", 'label: "pending" → "other"'.encode())
+        assert "gain:" not in term.screen.text()
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"a: apply", b"s: save")
@@ -532,8 +536,10 @@ def test_wildcard_save(directory):
     def preview(term, *extra):
         term.press(b"s")
         term.wait(b"CONFIRM Save: Effective YAML <- Live ROS",
-                  b"selected live node: /apply_test/target",
-                  b"Shared definitions unchanged", b"No live ROS writes", *extra)
+                  b"Node: /apply_test/target",
+                  b"YAML only; no live ROS writes.", *extra)
+        assert "Affected" not in term.screen.text()
+        assert "Defined by:" not in term.screen.text()
 
     def change_gain(gain):
         external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: {gain}.0\n")
@@ -554,7 +560,7 @@ def test_wildcard_save(directory):
                             '    gain: 4.0 # exact\n').encode()
         path.write_bytes(partial)
         refresh(term)
-        preview(term, b"Skipped shared parameters (1)", b'"label" (/apply_test/*)')
+        preview(term, b"Skipped shared parameters (1)", b"/apply_test/*: label", "gain: 4.0 → 1.0".encode())
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"Node only", b"s: save")
@@ -591,7 +597,7 @@ def test_wildcard_save(directory):
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         refresh(term)
 
-        preview(term, b"Update winning exact selector: /apply_test/target", b"2.0")
+        preview(term, "gain: 4.0 → 2.0".encode())
         term.press(b"y")
         term.wait(b"saved 2 parameter(s)")
         term.wait(b"Node only", b"s: save")
@@ -659,7 +665,7 @@ def test_shared_save(directory):
         term.press(b"\r")
         term.wait(b"Details (node only)", b"s: save shared", b"Defined by: /apply_test/*")
         term.press(b"s")
-        term.wait(b"CONFIRM Shared Save", b"Shared: /apply_test/*",
+        term.wait(b"CONFIRM Shared Save", b"/apply_test/* [shared]",
                   b"future matching nodes may be affected",
                   b"Affected (4):", b"/apply_test/target", b"/apply_test/slow",
                   b"Overridden (1): /apply_test/sibling", b"Unmatched: 1",
@@ -814,8 +820,8 @@ def test_shared_bulk_save(directory):
         term.resize(150, 100)
         term.press(b"S")
         term.wait(b"CONFIRM Shared Save",
-                  b"Shared: /apply_test/**", b"Shared: /apply_test/*",
-                  b"Exact: /apply_test/target",
+                  b"/apply_test/** [shared]", b"/apply_test/* [shared]",
+                  b"/apply_test/target",
                   'commands: ["planned"] → ["old"]'.encode(),
                   'label: "shared" → "old"'.encode(),
                   "gain: 4.0 →".encode(), "untouched: 7 → 42".encode(),
@@ -823,12 +829,14 @@ def test_shared_bulk_save(directory):
                   b"Enter/y: confirm write")
         assert "Defined by:" not in term.screen.text()
         assert "Overridden (0)" not in term.screen.text()
+        assert "[exact]" not in term.screen.text()
 
     with Terminal(path, TARGET, effective=True) as term:
         term.wait(b"S: save all")
         # Normal lowercase s still skips all three shared differences.
         term.press(b"s")
-        term.wait(b"Skipped shared parameters (3)", b"Before: 7", b"After: 42")
+        term.wait(b"Skipped shared parameters (3)", "untouched: 7 → 42".encode(),
+                  b"/apply_test/**: commands, label", b"/apply_test/*: gain")
         term.press(b"n")
         term.wait(b"Node only", b"S: save all")
         unchanged()
