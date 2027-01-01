@@ -44,12 +44,14 @@ pub(super) enum Scope {
     ExactDefinitions,
     Parameter(String),
     SharedParameter { name: String, selector: String },
+    // Explicit bulk Save including shared winners, from the selected node.
+    SharedAll,
 }
 
 impl Scope {
     fn file_parameters(&self, mut file: Parameters) -> Result<Parameters> {
         match self {
-            Self::All | Self::ExactDefinitions => Ok(file),
+            Self::All | Self::ExactDefinitions | Self::SharedAll => Ok(file),
             Self::Parameter(name) | Self::SharedParameter { name, .. } => {
                 let value = file
                     .remove(name)
@@ -103,8 +105,9 @@ impl Plan {
             {
                 Some(selector.as_str())
             }
-            (Scope::SharedParameter { .. }, _) | (_, Direction::SaveShared) => {
-                return Err("shared Save requires an explicit shared parameter detail".into());
+            (Scope::SharedAll, Direction::SaveShared) if expected_effective => None,
+            (Scope::SharedParameter { .. } | Scope::SharedAll, _) | (_, Direction::SaveShared) => {
+                return Err("shared Save requires explicit shared scope".into());
             }
             _ => None,
         };
@@ -163,10 +166,10 @@ impl Plan {
             Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
             Source::Save(s) => {
                 let changes = save::plan(&file, &live)?;
-                let candidate = if let Some(selector) = shared_selector {
-                    let [change] = changes.as_slice() else {
-                        return Err("shared Save requires one different typed parameter".into());
-                    };
+                if shared_selector.is_some() && changes.len() != 1 {
+                    return Err("shared Save requires one different typed parameter".into());
+                }
+                let candidate = if direction == Direction::SaveShared && !changes.is_empty() {
                     // The read service can appear before the graph settles. Use a
                     // longer, fresh bounded observation for the shared scope.
                     graph = discover_shared_names(
@@ -175,8 +178,20 @@ impl Plan {
                         &local_name,
                         Duration::from_secs(2),
                     )?;
-                    let result =
-                        preview::save_shared_candidate(s.text(), target, selector, change, &graph)?;
+                    let result = if let Some(selector) = shared_selector {
+                        let [change] = changes.as_slice() else {
+                            return Err("shared Save requires one different typed parameter".into());
+                        };
+                        preview::save_shared_candidate(s.text(), target, selector, change, &graph)?
+                    } else {
+                        preview::save_reviewed_candidate(
+                            s.text(),
+                            target,
+                            &changes,
+                            &origins,
+                            &graph,
+                        )?
+                    };
                     // Recheck the selected live input and graph before showing the confirmation.
                     let observed = read_service!(
                         executor,
@@ -213,32 +228,60 @@ impl Plan {
                     "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
                 )?;
             } else if let Some(impact) = &shared_impact {
-                writeln!(
-                    &mut description,
-                    "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
-                    shared_selector.ok_or("missing shared selector")?
-                )?;
-                writeln!(
-                    &mut description,
-                    "Visible nodes whose YAML value changes ({}):",
-                    impact.affected.len()
-                )?;
-                for name in &impact.affected {
-                    writeln!(&mut description, "  {name}")?;
+                if scope == Scope::SharedAll {
+                    writeln!(
+                        &mut description,
+                        "Warning: Save exact and shared definitions from live node {target}\n\
+                         Scope: all winning definitions for the selected node\n\
+                         No live ROS writes. Future matching nodes may also be affected."
+                    )?;
+                } else {
+                    writeln!(
+                        &mut description,
+                        "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
+                        shared_selector.ok_or("missing shared selector")?
+                    )?;
                 }
-                writeln!(
-                    &mut description,
-                    "Matching but overridden ({}):",
-                    impact.overridden.len()
-                )?;
-                for name in &impact.overridden {
-                    writeln!(&mut description, "  {name}")?;
+                for group in &impact.impacts {
+                    if scope == Scope::SharedAll {
+                        writeln!(
+                            &mut description,
+                            "{} selector: {}",
+                            if group.selector == target {
+                                "Exact"
+                            } else {
+                                "Shared"
+                            },
+                            group.selector
+                        )?;
+                        writeln!(
+                            &mut description,
+                            "Parameters: {}",
+                            group.parameters.join(", ")
+                        )?;
+                    }
+                    writeln!(
+                        &mut description,
+                        "Visible nodes whose YAML value changes ({}):",
+                        group.affected.len()
+                    )?;
+                    for name in &group.affected {
+                        writeln!(&mut description, "  {name}")?;
+                    }
+                    writeln!(
+                        &mut description,
+                        "Matching but overridden ({}):",
+                        group.overridden.len()
+                    )?;
+                    for name in &group.overridden {
+                        writeln!(&mut description, "  {name}")?;
+                    }
+                    writeln!(
+                        &mut description,
+                        "Visible nodes not matched: {}\n",
+                        group.unmatched
+                    )?;
                 }
-                writeln!(
-                    &mut description,
-                    "Visible nodes not matched: {}\n",
-                    impact.unmatched
-                )?;
             } else {
                 writeln!(
                     &mut description,
@@ -263,7 +306,7 @@ impl Plan {
                 if !skipped.is_empty() {
                     writeln!(
                         &mut description,
-                        "Open parameter details to edit a shared definition explicitly.\n"
+                        "Use Shift+S to review all definitions, or open parameter details.\n"
                     )?;
                 }
             } else if scope == Scope::All {
@@ -285,6 +328,13 @@ impl Plan {
                 .ok_or("missing original parameter")?;
             let (kind, before) = render(current)?;
             let (_, after) = render(&change.value)?;
+            if scope == Scope::SharedAll {
+                writeln!(
+                    &mut description,
+                    "Defined by: {}",
+                    origins.get(&change.name).ok_or("missing reviewed origin")?
+                )?;
+            }
             writeln!(
                 &mut description,
                 "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
@@ -292,16 +342,22 @@ impl Plan {
             )?;
             // Keep the whole plan inspectable within the TUI scroll range.
             if description.len() > 32 * 1024 {
-                return Err(
-                    "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
-                );
+                return Err(if scope == Scope::SharedAll {
+                    "TUI preview too large; save individual parameters"
+                } else {
+                    "TUI preview too large; use the explicit CLI dry-run and confirmation"
+                }
+                .into());
             }
         }
         writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
         if description.len() > 32 * 1024 {
-            return Err(
-                "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
-            );
+            return Err(if scope == Scope::SharedAll {
+                "TUI preview too large; save individual parameters"
+            } else {
+                "TUI preview too large; use the explicit CLI dry-run and confirmation"
+            }
+            .into());
         }
         Ok((
             Self {
@@ -380,7 +436,11 @@ impl Plan {
                     discover_shared_names(&mut executor, &node, &local_name, Duration::ZERO)?;
                 verify_shared_graph(&graph, &final_graph)?;
                 source.commit(self.candidate.as_deref().ok_or("missing save candidate")?)?;
-                Ok(format!("saved shared definition to {:?}", self.path))
+                Ok(format!(
+                    "saved shared definition{} to {:?}",
+                    if self.changes.len() == 1 { "" } else { "s" },
+                    self.path
+                ))
             }
             Source::Save(source) => execute_save(
                 &mut executor,
