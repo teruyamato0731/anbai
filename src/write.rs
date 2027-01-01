@@ -91,6 +91,78 @@ pub(super) struct Plan {
     skipped_shared: usize,
 }
 
+// A TUI review shows a definition once, followed by its actual value changes
+// and visible impact. It is derived from the same verified candidate used for
+// commit, not a separate matcher or a second planning pass.
+fn compact_shared_review(
+    path: &Path,
+    target: &str,
+    file: &Parameters,
+    changes: &[Parameter],
+    impact: &preview::SharedCandidate,
+) -> Result<String> {
+    let mut description = String::new();
+    let mut pending: BTreeMap<_, _> = changes
+        .iter()
+        .map(|change| (change.name.as_str(), &change.value))
+        .collect();
+    if pending.len() != changes.len() {
+        return Err("duplicate changes in shared review; file not saved".into());
+    }
+    writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+    if impact.impacts.iter().any(|group| group.selector != target) {
+        writeln!(
+            &mut description,
+            "Warning: Visible nodes only; future matching nodes may be affected."
+        )?;
+    }
+    writeln!(&mut description, "YAML only; no live ROS writes.")?;
+    if save::has_resize(file, changes) {
+        writeln!(&mut description, "Warning: {}", save::RESIZE_WARNING)?;
+    }
+    for group in &impact.impacts {
+        let shared = group.selector != target;
+        writeln!(
+            &mut description,
+            "\n{}: {}",
+            if shared { "Shared" } else { "Exact" },
+            group.selector
+        )?;
+        for name in &group.parameters {
+            let value = pending
+                .remove(name.as_str())
+                .ok_or("missing or repeated change in shared review; file not saved")?;
+            let (_, before) = render(file.get(name).ok_or("missing original parameter")?)?;
+            let (_, after) = render(value)?;
+            writeln!(&mut description, "  {name}: {before} → {after}")?;
+        }
+        // An exact selector identifies its only affected node already.
+        if shared {
+            writeln!(
+                &mut description,
+                "  Affected ({}): {}",
+                group.affected.len(),
+                group.affected.join(", ")
+            )?;
+            if !group.overridden.is_empty() {
+                writeln!(
+                    &mut description,
+                    "  Overridden ({}): {}",
+                    group.overridden.len(),
+                    group.overridden.join(", ")
+                )?;
+            }
+            if group.unmatched != 0 {
+                writeln!(&mut description, "  Unmatched: {}", group.unmatched)?;
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err("shared review is incomplete; file not saved".into());
+    }
+    Ok(description)
+}
+
 impl Plan {
     pub(super) fn prepare(
         path: &Path,
@@ -220,137 +292,80 @@ impl Plan {
                 (changes, Some(candidate), &file)
             }
         };
-        let mut description = String::new();
-        if effective {
-            if direction == Direction::Apply {
-                writeln!(
-                    &mut description,
-                    "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
-                )?;
-            } else if let Some(impact) = &shared_impact {
-                if scope == Scope::SharedAll {
+        let description = if let Some(impact) = &shared_impact {
+            compact_shared_review(path, target, &file, &changes, impact)?
+        } else {
+            let mut description = String::new();
+            if effective {
+                if direction == Direction::Apply {
                     writeln!(
                         &mut description,
-                        "Warning: Save exact and shared definitions from live node {target}\n\
-                         Scope: all winning definitions for the selected node\n\
-                         No live ROS writes. Future matching nodes may also be affected."
+                        "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
                     )?;
                 } else {
                     writeln!(
                         &mut description,
-                        "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
-                        shared_selector.ok_or("missing shared selector")?
+                        "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
+                    )?;
+                    writeln!(&mut description, "Update winning exact selector: {target}")?;
+                    writeln!(
+                        &mut description,
+                        "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
                     )?;
                 }
-                for group in &impact.impacts {
-                    if scope == Scope::SharedAll {
+                if scope == Scope::ExactDefinitions {
+                    writeln!(&mut description, "Scope: winning exact definitions only")?;
+                    writeln!(
+                        &mut description,
+                        "Skipped shared parameters ({}):",
+                        skipped.len()
+                    )?;
+                    for (name, origin) in &skipped {
+                        writeln!(&mut description, "  {name:?} ({origin})")?;
+                    }
+                    if !skipped.is_empty() {
                         writeln!(
                             &mut description,
-                            "{} selector: {}",
-                            if group.selector == target {
-                                "Exact"
-                            } else {
-                                "Shared"
-                            },
-                            group.selector
-                        )?;
-                        writeln!(
-                            &mut description,
-                            "Parameters: {}",
-                            group.parameters.join(", ")
+                            "Use Shift+S to review all definitions, or open parameter details.\n"
                         )?;
                     }
+                } else if scope == Scope::All {
                     writeln!(
                         &mut description,
-                        "Visible nodes whose YAML value changes ({}):",
-                        group.affected.len()
+                        "Scope: all effective parameters for this node only\n"
                     )?;
-                    for name in &group.affected {
-                        writeln!(&mut description, "  {name}")?;
+                }
+            }
+            if let Scope::Parameter(name) | Scope::SharedParameter { name, .. } = &scope {
+                writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
+            }
+            if direction != Direction::Apply && save::has_resize(&file, &changes) {
+                writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
+            }
+            for change in &changes {
+                let current = original
+                    .get(&change.name)
+                    .ok_or("missing original parameter")?;
+                let (kind, before) = render(current)?;
+                let (_, after) = render(&change.value)?;
+                writeln!(
+                    &mut description,
+                    "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
+                    change.name
+                )?;
+                // Keep the whole plan inspectable within the TUI scroll range.
+                if description.len() > 32 * 1024 {
+                    return Err(if scope == Scope::SharedAll {
+                        "TUI preview too large; save individual parameters"
+                    } else {
+                        "TUI preview too large; use the explicit CLI dry-run and confirmation"
                     }
-                    writeln!(
-                        &mut description,
-                        "Matching but overridden ({}):",
-                        group.overridden.len()
-                    )?;
-                    for name in &group.overridden {
-                        writeln!(&mut description, "  {name}")?;
-                    }
-                    writeln!(
-                        &mut description,
-                        "Visible nodes not matched: {}\n",
-                        group.unmatched
-                    )?;
+                    .into());
                 }
-            } else {
-                writeln!(
-                    &mut description,
-                    "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
-                )?;
-                writeln!(&mut description, "Update winning exact selector: {target}")?;
-                writeln!(
-                    &mut description,
-                    "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
-                )?;
             }
-            if scope == Scope::ExactDefinitions {
-                writeln!(&mut description, "Scope: winning exact definitions only")?;
-                writeln!(
-                    &mut description,
-                    "Skipped shared parameters ({}):",
-                    skipped.len()
-                )?;
-                for (name, origin) in &skipped {
-                    writeln!(&mut description, "  {name:?} ({origin})")?;
-                }
-                if !skipped.is_empty() {
-                    writeln!(
-                        &mut description,
-                        "Use Shift+S to review all definitions, or open parameter details.\n"
-                    )?;
-                }
-            } else if scope == Scope::All {
-                writeln!(
-                    &mut description,
-                    "Scope: all effective parameters for this node only\n"
-                )?;
-            }
-        }
-        if let Scope::Parameter(name) | Scope::SharedParameter { name, .. } = &scope {
-            writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
-        }
-        if direction != Direction::Apply && save::has_resize(&file, &changes) {
-            writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
-        }
-        for change in &changes {
-            let current = original
-                .get(&change.name)
-                .ok_or("missing original parameter")?;
-            let (kind, before) = render(current)?;
-            let (_, after) = render(&change.value)?;
-            if scope == Scope::SharedAll {
-                writeln!(
-                    &mut description,
-                    "Defined by: {}",
-                    origins.get(&change.name).ok_or("missing reviewed origin")?
-                )?;
-            }
-            writeln!(
-                &mut description,
-                "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
-                change.name
-            )?;
-            // Keep the whole plan inspectable within the TUI scroll range.
-            if description.len() > 32 * 1024 {
-                return Err(if scope == Scope::SharedAll {
-                    "TUI preview too large; save individual parameters"
-                } else {
-                    "TUI preview too large; use the explicit CLI dry-run and confirmation"
-                }
-                .into());
-            }
-        }
-        writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+            writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+            description
+        };
         if description.len() > 32 * 1024 {
             return Err(if scope == Scope::SharedAll {
                 "TUI preview too large; save individual parameters"
@@ -664,6 +679,67 @@ mod tests {
             integer_value: n,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn compact_review_groups_values_and_keeps_all_affected_nodes() {
+        let target = "/robot/controller";
+        let file = Parameters::from([
+            ("gain".into(), value(1)),
+            ("scale".into(), value(2)),
+            ("exact".into(), value(3)),
+        ]);
+        let changes = [
+            Parameter {
+                name: "gain".into(),
+                value: value(4),
+            },
+            Parameter {
+                name: "scale".into(),
+                value: value(5),
+            },
+            Parameter {
+                name: "exact".into(),
+                value: value(6),
+            },
+        ];
+        let mut impact = preview::SharedCandidate {
+            text: String::new(),
+            impacts: vec![
+                preview::DefinitionImpact {
+                    selector: "/robot/*".into(),
+                    parameters: vec!["gain".into(), "scale".into()],
+                    affected: vec![target.into(), "/robot/drive".into()],
+                    overridden: vec!["/robot/sibling".into()],
+                    unmatched: 1,
+                },
+                preview::DefinitionImpact {
+                    selector: target.into(),
+                    parameters: vec!["exact".into()],
+                    affected: vec![target.into()],
+                    overridden: vec![],
+                    unmatched: 3,
+                },
+            ],
+        };
+        let text = compact_shared_review(Path::new("robot.yaml"), target, &file, &changes, &impact)
+            .unwrap();
+        assert_eq!(text.matches("Shared: /robot/*").count(), 1);
+        assert_eq!(text.matches("Exact: /robot/controller").count(), 1);
+        assert!(text.contains("gain: 1 → 4\n  scale: 2 → 5"));
+        assert!(text.contains("exact: 3 → 6"));
+        assert!(text.contains("Affected (2): /robot/controller, /robot/drive"));
+        assert!(text.contains("Overridden (1): /robot/sibling"));
+        assert!(text.contains("Unmatched: 1"));
+        assert!(!text.contains("Unmatched: 3"));
+        assert!(!text.contains("Defined by:"));
+        assert!(text.contains("future matching nodes may be affected"));
+        assert!(text.contains("YAML only; no live ROS writes."));
+        impact.impacts[0].parameters.pop();
+        assert!(
+            compact_shared_review(Path::new("robot.yaml"), target, &file, &changes, &impact)
+                .is_err()
+        );
     }
 
     #[test]
