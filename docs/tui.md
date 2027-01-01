@@ -28,6 +28,7 @@ It requires an interactive terminal. The first read starts automatically.
 | `r` | Refresh the current target |
 | `e` | Open the external editor |
 | `a` / `s` (parameters) | Prepare Apply / Save for all file parameters |
+| Shift+S (wildcard parameter list) | Review Save of all winning exact and shared definitions |
 | `a` / `s` (details) | Prepare Apply / Save for this different parameter only |
 | `?` | Keyboard help and status symbols |
 | `q` / Ctrl-C | Quit when no confirmed write is in flight |
@@ -101,15 +102,19 @@ write plans; CLI Preview remains exact-selector only.
 
 From the details of a different, same-type parameter with a verified
 winning **shared selector**, press `s` to review Shared Save. Press only `y` to
-confirm; Enter, n, or Esc cancels (default No). List Save remains exact-only.
-Shared Save is never
-available from the list or for an exact/unknown winning origin. The same
-operation is available through [explicit shared CLI Save](cli.md#explicit-shared-save).
+confirm; Enter, n, or Esc cancels (default No). In the parameter list,
+lowercase `s` is still exact-only; **Shift+S** reviews an explicit bulk Save
+of all winning exact and shared definitions from the selected live node.
+It operates on all effective file parameters regardless of search/filter.
+No selectors or parameter keys are added. An invalid, missing, or
+unverifiable parameter rejects the entire plan rather than writing a subset.
+Single-parameter Shared Save is also available through [explicit shared CLI Save](cli.md#explicit-shared-save).
 
-The confirmation shows the original shared selector, selected live node,
-one parameter's before/after values, currently visible nodes whose effective
-YAML value changes, and matching nodes whose later override makes them
-unchanged. Nodes not matched by that selector are counted separately. These
+The confirmation shows each changed definition's selector, selected live node,
+before/after values, currently visible nodes whose effective YAML value changes,
+and matching nodes whose later override makes them unchanged. For bulk Save,
+parameters with identical selector and impact are grouped; parameters with
+different overrides are audited separately. Nodes not matched by that selector are counted separately. These
 are YAML effects on next load, not changes to running ROS parameters.
 Future or undiscovered matching nodes may also use the new value. Scroll
 to the end of the plan to enable confirmation if it does not fit.
@@ -119,10 +124,11 @@ rejects duplicate or invalid graph names, an incomplete/native provenance
 audit, more than 128 visible nodes, ambiguous source edits, or changes to
 the graph, source bytes, or selected live value between review and write.
 No wildcard matcher is implemented independently; native rclcpp resolves
-each concrete node. The candidate changes exactly one existing shared
-parameter location and preserves the entire typed selector map and order
-apart from that value. The normal source identity checks and atomic file
-replacement are reused. There is no live ROS write, no automatic retry,
+each concrete node before and after the complete candidate, not once per
+parameter. A single-parameter Save changes one definition; bulk Save changes
+only the reviewed existing winning definitions, preserving all other typed
+values and selector order. All changes are committed in one atomic replacement,
+with the normal source identity and live-value rechecks. There is no live ROS write, no automatic retry,
 and no guarantee against changes racing after the final observation.
 
 ## Parameter comparison
