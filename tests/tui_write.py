@@ -128,7 +128,10 @@ class Terminal:
 
     def resize(self, cols, rows):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        self.screen.resize(cols, rows)
+        # Ratatui emits only changed cells when the terminal size is unchanged.
+        # Clearing the reconstruction here would lose cells the real terminal retains.
+        if (cols, rows) != (self.screen.cols, self.screen.rows):
+            self.screen.resize(cols, rows)
 
     def contains(self, tokens):
         screen = " ".join(self.screen.text().split()).encode()
