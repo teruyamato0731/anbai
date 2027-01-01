@@ -664,10 +664,6 @@ def test_shared_save(directory):
                   b"Visible nodes not matched: 1", b"Before: 4.0", b"confirm write")
 
     with Terminal(path, TARGET, effective=True) as term:
-        # Uppercase S in the list is deliberately not a shared Save.
-        term.press(b"S")
-        term.wait(b"Node only", b"a: apply")
-        assert "CONFIRM" not in term.screen.text()
         preview(term)
         print("SHARED_SAVE_PREVIEW\n" + term.screen.text(), flush=True)
         term.resize(60, 8)
@@ -790,12 +786,123 @@ def test_shared_save(directory):
         term.wait(b"Node only", b"a: apply")
 
 
+def test_shared_bulk_save(directory):
+    path = directory / "shared-bulk.yaml"
+    external = directory / "bulk-live.yaml"
+    source = (b"/apply_test/**:\n  ros__parameters:\n"
+              b'    label: "shared" # global label\n'
+              b'    commands: ["planned"]\n'
+              b"/apply_test/*:\n  ros__parameters:\n"
+              b"    gain: 4.0 # shared gain\n"
+              b"/apply_test/sibling:\n  ros__parameters:\n    gain: 9.0\n"
+              + f"{TARGET}:\n  ros__parameters:\n    untouched: 7\n".encode())
+    path.write_bytes(source)
+    sibling = "/apply_test/sibling"
+    target_before, sibling_before = cli("fetch", TARGET), cli("fetch", sibling)
+
+    def unchanged(original=source, live=target_before):
+        assert path.read_bytes() == original
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", sibling) == sibling_before
+
+    def preview(term):
+        term.resize(150, 100)
+        term.press(b"S")
+        term.wait(b"CONFIRM Shared Save", b"Scope: all winning definitions",
+                  b"Shared selector: /apply_test/**", b"Shared selector: /apply_test/*",
+                  b"Exact selector: /apply_test/target",
+                  b"Parameters: commands, label", b"Parameters: gain",
+                  b"Matching but overridden (1)", b"/apply_test/sibling",
+                  b"Parameters: untouched", b"Defined by: /apply_test/*",
+                  b"y: confirm write")
+
+    with Terminal(path, TARGET, effective=True) as term:
+        term.wait(b"S: save all")
+        # Normal lowercase s still skips all three shared differences.
+        term.press(b"s")
+        term.wait(b"Skipped shared parameters (3)", b"Before: 7", b"After: 42")
+        term.press(b"n")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+        # A find query must not narrow any bulk scope.
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        preview(term)
+        term.press(b"\r")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+
+        # A truncated impact review cannot be accepted with y.
+        preview(term)
+        term.resize(60, 8)
+        term.wait(b"Scroll to end")
+        term.press(b"y")
+        assert path.read_bytes() == source
+        term.resize(150, 100)
+        term.wait(b"confirm write")
+        term.press(b"n")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+
+        # No partial exact or shared write on invalid input or stale source.
+        invalid = source.replace(b"gain: 4.0", b"gain: 4")
+        path.write_bytes(invalid)
+        term.refresh()
+        term.press(b"S")
+        term.wait(b"Plan rejected", b"type mismatch", b"file not saved")
+        unchanged(invalid)
+        path.write_bytes(source)
+        term.refresh()
+        preview(term)
+        stale = source + b"# external edit\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"file not saved")
+        unchanged(stale)
+        path.write_bytes(source)
+        term.refresh()
+
+        # One of several changed live values invalidates the entire transaction.
+        preview(term)
+        external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: 2.0\n")
+        cli("apply", external, TARGET, "-y")
+        live = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"file not saved")
+        unchanged(source, live)
+        term.refresh()
+
+        # A real DDS discovery change must fail closed; explicitly review a
+        # fresh plan in the fixture if the graph temporarily changed.
+        for attempt in range(3):
+            preview(term)
+            term.press(b"y")
+            outcome = term.wait(b"saved shared definitions",
+                                alternatives=((b"visible graph changed", b"file not", b"r: refresh"),))
+            if outcome == 0:
+                break
+            unchanged(source, live)
+            term.refresh()
+        else:
+            raise AssertionError("Bulk Shared Save never obtained a stable reviewed graph")
+        term.wait(b"Node only", b"a: apply")
+        expected = (source.replace(b'label: "shared"', b'label: "old"')
+                    .replace(b'commands: ["planned"]', b'commands: ["old"]')
+                    .replace(b"gain: 4.0", b"gain: 2.0")
+                    .replace(b"untouched: 7", b"untouched: 42"))
+        unchanged(expected, live)
+        # A later exact sibling override remains byte-for-byte intact.
+        assert b"gain: 9.0" in path.read_bytes()
+
+
+
 if __name__ == "__main__":
     # Separate runs give the exact and wildcard scenarios fresh fixtures.
     wildcard_only = sys.argv[1:] == ["--wildcard"]
     wildcard_save = sys.argv[1:] == ["--wildcard-save"]
     shared_save = sys.argv[1:] == ["--shared-save"]
-    assert not sys.argv[1:] or wildcard_only or wildcard_save or shared_save, sys.argv
+    shared_bulk_save = sys.argv[1:] == ["--shared-bulk-save"]
+    assert not sys.argv[1:] or wildcard_only or wildcard_save or shared_save or shared_bulk_save, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -815,13 +922,17 @@ if __name__ == "__main__":
                 test_wildcard_save(directory)
             elif shared_save:
                 test_shared_save(directory)
+            elif shared_bulk_save:
+                test_shared_bulk_save(directory)
             else:
                 test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            expected_sets = 1 if shared_save else 2 if wildcard_save else 4 if wildcard_only else 5
+            expected_sets = 1 if shared_save or shared_bulk_save else 2 if wildcard_save else 4 if wildcard_only else 5
             assert transcript.count(b"TARGET_SET_ENTERED") == expected_sets, transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save or shared_save else 1), transcript
-            if shared_save:
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save or shared_save or shared_bulk_save else 1), transcript
+            if shared_bulk_save:
+                print("ANBAI_TUI_SHARED_BULK_SAVE_PASS")
+            elif shared_save:
                 print("ANBAI_TUI_SHARED_SAVE_PASS")
             elif wildcard_save:
                 print("ANBAI_TUI_WILDCARD_SAVE_PASS")

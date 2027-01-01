@@ -303,6 +303,13 @@ fn shortcut_line(
         }
     }
     if effective {
+        items.insert(
+            2,
+            (
+                if wide { "S: save all" } else { "S: all" },
+                direction_style(Direction::SaveShared),
+            ),
+        );
         items.insert(0, ("Node only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
@@ -843,6 +850,16 @@ impl App {
             {
                 return Action::Edit;
             }
+            KeyCode::Char('S')
+                if key.kind == KeyEventKind::Press
+                    && (key.modifiers == KeyModifiers::SHIFT
+                        || key.modifiers == KeyModifiers::NONE)
+                    && self.effective
+                    && self.has_snapshot
+                    && !self.must_refresh =>
+            {
+                return Action::Prepare(Direction::SaveShared, Scope::SharedAll);
+            }
             KeyCode::Char('a') | KeyCode::Char('s')
                 if key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
@@ -1311,6 +1328,7 @@ Effective YAML: node only\n\
 a        Apply all effective values to the selected node only.\n\
 a in details: apply this parameter only.\n\
 s        Save exact definitions only; skip shared parameters.\n\
+S        Save all winning exact and shared definitions; review impact.\n\
 s in details: save this parameter; shared definitions require impact review.\n\
 Shared Save: y confirms; Enter/Esc/n cancels (default No).\n\
 e        Edit YAML / jump to the current winning definition.\n\
@@ -2739,7 +2757,10 @@ mod tests {
             let mut row = entry("gain", status);
             row.origin = origin.map(str::to_owned);
             finish(&mut app, Output::Refreshed(Ok((vec![row], true))));
-            assert!(app.handle(press(KeyCode::Char('S'))) == Action::None);
+            assert!(
+                app.handle(press(KeyCode::Char('S')))
+                    == Action::Prepare(Direction::SaveShared, Scope::SharedAll)
+            );
             assert!(app.handle(press(KeyCode::Enter)) == Action::None);
             let text = display(&mut app, 110, 24);
             assert_eq!(text.contains("s: save shared"), expected, "{text}");
@@ -2792,6 +2813,14 @@ mod tests {
         assert!(
             app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::ExactDefinitions)
         );
+        assert!(
+            app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT))
+                == Action::Prepare(Direction::SaveShared, Scope::SharedAll)
+        );
+        assert!(
+            app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::CONTROL)) == Action::None
+        );
+        assert!(display(&mut app, 110, 24).contains("S: save all"));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
         assert!(app.handle(press('e')) == Action::EditParameter("gain".into()));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
