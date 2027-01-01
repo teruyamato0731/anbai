@@ -110,7 +110,11 @@ It operates on all effective file parameters regardless of search/filter.
 No selectors or parameter keys are added. An invalid, missing, or
 unverifiable parameter rejects the entire plan rather than writing a subset.
 
-The compact confirmation groups changes by their winning definition, including
+All TUI Save confirmations use the same compact before → after change list.
+Ordinary Save identifies the file and selected node; differing shared
+parameters that are skipped are listed together by selector, only when present.
+For Shared Save, the compact confirmation groups changes by their winning
+selector (with a short `[shared]` suffix only for wildcard definitions), including
 the selected live node and file, each before → after value, visible affected
 nodes, and overridden nodes when present. Bulk Save groups parameters with
 identical selector and impact; different overrides are reported separately.

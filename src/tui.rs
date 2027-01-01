@@ -353,15 +353,17 @@ fn preview_text(description: &str) -> Text<'_> {
         description
             .lines()
             .map(|line| {
-                let style = if line.starts_with("Warning:") {
+                let style = if line.starts_with("Warning:")
+                    || line.starts_with("Skipped shared parameters")
+                {
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
-                } else if line.starts_with("Shared:") {
+                } else if line.starts_with('/') && line.ends_with("  [shared]") {
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
-                } else if line.starts_with("Exact:") {
+                } else if line.starts_with('/') {
                     Style::default().fg(FILE_COLOR).add_modifier(Modifier::BOLD)
                 } else if line.starts_with("  Before:") {
                     Style::default().fg(Color::Yellow)
