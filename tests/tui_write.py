@@ -659,12 +659,11 @@ def test_shared_save(directory):
         term.press(b"\r")
         term.wait(b"Details (node only)", b"s: save shared", b"Defined by: /apply_test/*")
         term.press(b"s")
-        term.wait(b"CONFIRM Shared Save", b"Shared selector: /apply_test/*",
-                  b"Future matching nodes may also be affected",
-                  b"Visible nodes whose YAML value changes (4)",
-                  b"/apply_test/target", b"/apply_test/slow",
-                  b"Matching but overridden (1)", b"/apply_test/sibling",
-                  b"Visible nodes not matched: 1", b"Before: 4.0", b"confirm write")
+        term.wait(b"CONFIRM Shared Save", b"Shared: /apply_test/*",
+                  b"future matching nodes may be affected",
+                  b"Affected (4):", b"/apply_test/target", b"/apply_test/slow",
+                  b"Overridden (1): /apply_test/sibling", b"Unmatched: 1",
+                  "gain: 4.0 →".encode(), b"confirm write")
 
     with Terminal(path, TARGET, effective=True) as term:
         preview(term)
@@ -673,9 +672,12 @@ def test_shared_save(directory):
         term.wait(b"Scroll to end")
         term.press(b"y")
         assert path.read_bytes() == source
-        term.resize(110, 26)
-        term.wait(b"confirm write")
         term.press(b"\r")
+        term.wait(b"Scroll to end")
+        assert path.read_bytes() == source
+        term.resize(110, 26)
+        term.wait(b"Enter/y: confirm write")
+        term.press(b"\x1b")
         term.wait(b"Node only", b"a: apply")
         assert path.read_bytes() == source
         preview(term)
@@ -726,8 +728,8 @@ def test_shared_save(directory):
         # refresh and review a new plan (bounded to three attempts).
         for attempt in range(3):
             preview(term)
-            term.wait(b"After: 2.0")
-            term.press(b"y")
+            term.wait("gain: 4.0 → 2.0".encode())
+            term.press(b"\r")
             outcome = term.wait(
                 b"saved shared definition",
                 # The narrow comparison panel may wrap "file not saved"
@@ -811,13 +813,16 @@ def test_shared_bulk_save(directory):
     def preview(term):
         term.resize(150, 100)
         term.press(b"S")
-        term.wait(b"CONFIRM Shared Save", b"Scope: all winning definitions",
-                  b"Shared selector: /apply_test/**", b"Shared selector: /apply_test/*",
-                  b"Exact selector: /apply_test/target",
-                  b"Parameters: commands, label", b"Parameters: gain",
-                  b"Matching but overridden (1)", b"/apply_test/sibling",
-                  b"Parameters: untouched", b"Defined by: /apply_test/*",
-                  b"y: confirm write")
+        term.wait(b"CONFIRM Shared Save",
+                  b"Shared: /apply_test/**", b"Shared: /apply_test/*",
+                  b"Exact: /apply_test/target",
+                  'commands: ["planned"] → ["old"]'.encode(),
+                  'label: "shared" → "old"'.encode(),
+                  "gain: 4.0 →".encode(), "untouched: 7 → 42".encode(),
+                  b"Overridden (1): /apply_test/sibling",
+                  b"Enter/y: confirm write")
+        assert "Defined by:" not in term.screen.text()
+        assert "Overridden (0)" not in term.screen.text()
 
     with Terminal(path, TARGET, effective=True) as term:
         term.wait(b"S: save all")
@@ -831,7 +836,7 @@ def test_shared_bulk_save(directory):
         term.press(b"/\x15gain\r")
         term.wait(b"Find: /gain")
         preview(term)
-        term.press(b"\r")
+        term.press(b"\x1b")
         term.wait(b"Node only", b"S: save all")
         unchanged()
 
@@ -840,6 +845,9 @@ def test_shared_bulk_save(directory):
         term.resize(60, 8)
         term.wait(b"Scroll to end")
         term.press(b"y")
+        assert path.read_bytes() == source
+        term.press(b"\r")
+        term.wait(b"Scroll to end")
         assert path.read_bytes() == source
         term.resize(150, 100)
         term.wait(b"confirm write")
@@ -879,7 +887,7 @@ def test_shared_bulk_save(directory):
         # fresh plan in the fixture if the graph temporarily changed.
         for attempt in range(3):
             preview(term)
-            term.press(b"y")
+            term.press(b"\r")
             outcome = term.wait(b"saved shared definitions",
                                 alternatives=((b"visible graph changed", b"file not", b"r: refresh"),))
             if outcome == 0:

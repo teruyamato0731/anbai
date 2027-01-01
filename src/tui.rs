@@ -357,6 +357,12 @@ fn preview_text(description: &str) -> Text<'_> {
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
+                } else if line.starts_with("Shared:") {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else if line.starts_with("Exact:") {
+                    Style::default().fg(FILE_COLOR).add_modifier(Modifier::BOLD)
                 } else if line.starts_with("  Before:") {
                     Style::default().fg(Color::Yellow)
                 } else if line.starts_with("  After:") {
@@ -677,23 +683,12 @@ impl App {
         if let Some(preview) = &mut self.preview {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter
-                    if self.can_confirm
-                        && confirmation_key(key)
-                        && (preview.plan.direction() != Direction::SaveShared
-                            || key.code == KeyCode::Char('y')) =>
+                    if self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc
                     if key.kind == KeyEventKind::Press =>
-                {
-                    self.preview = None;
-                    self.can_confirm = false;
-                    self.notice = None;
-                }
-                KeyCode::Enter
-                    if preview.plan.direction() == Direction::SaveShared
-                        && key.kind == KeyEventKind::Press =>
                 {
                     self.preview = None;
                     self.can_confirm = false;
@@ -1338,7 +1333,7 @@ a in details: apply this parameter only.\n\
 s        Save exact definitions only; skip shared parameters.\n\
 S        Save all winning exact and shared definitions; review impact.\n\
 s in details: save this parameter; shared definitions require impact review.\n\
-Shared Save: y confirms; Enter/Esc/n cancels (default No).\n\
+Shared Save: Enter/y confirms after full review; Esc/n cancels.\n\
 Editor disabled for wildcard files.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
@@ -1780,11 +1775,6 @@ fn render_plan(
         frame.render_widget(Paragraph::new("Esc/n: close | j/k: scroll"), footer);
     } else if direction == Direction::SaveShared && scroll.offset < scroll.max {
         frame.render_widget(Paragraph::new("Scroll to end | Esc/n: cancel"), footer);
-    } else if direction == Direction::SaveShared {
-        frame.render_widget(
-            Paragraph::new("y: confirm write / N (Enter): cancel"),
-            footer,
-        );
     } else if !bordered && total > usize::from(body.height) {
         let position = format!("{last}/{total}");
         let [controls, indicator] = Layout::horizontal([

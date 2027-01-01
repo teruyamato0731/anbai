@@ -101,8 +101,9 @@ write plans; CLI Preview remains exact-selector only.
 ### Explicit shared selector Save
 
 From the details of a different, same-type parameter with a verified
-winning **shared selector**, press `s` to review Shared Save. Press only `y` to
-confirm; Enter, n, or Esc cancels (default No). In the parameter list,
+winning **shared selector**, press `s` to review Shared Save. As with ordinary
+Save, Enter or `y` confirms after the complete review; Esc or `n` cancels.
+In the parameter list,
 lowercase `s` is still exact-only; **Shift+S** reviews an explicit bulk Save
 of all winning exact and shared definitions from the selected live node.
 It operates on all effective file parameters regardless of search/filter.
@@ -110,11 +111,13 @@ No selectors or parameter keys are added. An invalid, missing, or
 unverifiable parameter rejects the entire plan rather than writing a subset.
 Single-parameter Shared Save is also available through [explicit shared CLI Save](cli.md#explicit-shared-save).
 
-The confirmation shows each changed definition's selector, selected live node,
-before/after values, currently visible nodes whose effective YAML value changes,
-and matching nodes whose later override makes them unchanged. For bulk Save,
-parameters with identical selector and impact are grouped; parameters with
-different overrides are audited separately. Nodes not matched by that selector are counted separately. These
+The compact confirmation groups changes by their winning definition, including
+the selected live node and file, each before → after value, visible affected
+nodes, and overridden nodes when present. Bulk Save groups parameters with
+identical selector and impact; different overrides are reported separately.
+An exact selector identifies its sole affected node, so the list is not repeated.
+For shared selectors, a nonzero unmatched count is shown without listing
+unaffected nodes. These
 are YAML effects on next load, not changes to running ROS parameters.
 Future or undiscovered matching nodes may also use the new value. Scroll
 to the end of the plan to enable confirmation if it does not fit.
