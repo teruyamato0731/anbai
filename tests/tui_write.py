@@ -572,8 +572,12 @@ def test_wildcard_save(directory):
         source = partial + b'    label: "shared" # exact\n'
         path.write_bytes(source)
         refresh(term)
-        preview(term, b"Update winning exact selector: /apply_test/target",
-                b"Scope: winning exact definitions only")
+        preview(term, b"Live ROS (2)", "gain: 4.0 → 1.0".encode(),
+                'label: "shared" → "old"'.encode())
+        screen = term.screen.text()
+        assert "[shared]" not in screen and "[exact]" not in screen
+        assert "Skipped shared parameters" not in screen
+        assert screen.count("/apply_test/target") == 1
         term.press(b"n")
         term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == before
@@ -619,8 +623,11 @@ def test_wildcard_save(directory):
         term.press(b"\r")
         term.wait(b"Details (node only)", b"s: save this",
                   b"Defined by: /apply_test/target")
-        preview(term, b"Update winning exact selector: /apply_test/target",
-                b'Scope: parameter "gain" only')
+        preview(term, b"Live ROS (1)", "gain: 2.0 → 3.0".encode())
+        screen = term.screen.text()
+        assert "label:" not in screen
+        assert "[shared]" not in screen and "[exact]" not in screen
+        assert screen.count("/apply_test/target") == 1
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"Node only", b"s: save")
