@@ -1,7 +1,10 @@
 # Disposable example; not a configuration for real hardware.
+/anbai_demo/*:
+  ros__parameters:
+    gain: 1.0 # example gain (shared)
+
 /anbai_demo/controller:
   ros__parameters:
-    gain: 1.0 # example gain
     enabled: true
     label: "file"
     retry_count: 3 # same as live
@@ -12,4 +15,5 @@
 
 /anbai_demo/drive:
   ros__parameters:
+    gain: 0.75 # exact override
     wheel_radius: 0.09
