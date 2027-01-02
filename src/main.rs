@@ -281,7 +281,7 @@ fn comparison_snapshot(
     path: &std::path::Path,
     target: &str,
 ) -> Result<(Vec<compare::ComparisonRow>, bool)> {
-    let (file, effective) = compare::read_tui_file(path, target)?;
+    let (file, effective, mut origins) = compare::read_tui_file(path, target)?;
     let (_context, mut executor, node, local_name) = local_ros()?;
     let names = discover_names(
         &mut executor,
@@ -291,7 +291,11 @@ fn comparison_snapshot(
     )?;
     let (parameters, values) = read_live(&mut executor, &node, target, &names)?;
     let live = parameters.into_iter().zip(values).collect();
-    Ok((compare::comparison_rows(&file, &live)?, effective))
+    let mut rows = compare::comparison_rows(&file, &live)?;
+    for row in &mut rows {
+        row.origin = origins.remove(&row.name);
+    }
+    Ok((rows, effective))
 }
 
 fn run(command: Command<'_>, mut out: impl Write, interactive: bool) -> Result<()> {

@@ -41,6 +41,7 @@ fn scalar_location(node: NodeRef<'_>) -> Result<ScalarLocation> {
     })
 }
 type Origins = BTreeMap<String, BTreeMap<String, Location>>;
+type EffectiveOrigins = BTreeMap<String, String>;
 type Values = BTreeMap<String, BTreeMap<String, Value>>;
 
 fn guard(node: NodeRef<'_>) -> Result<()> {
@@ -147,6 +148,10 @@ fn origins(source: &str) -> Result<Origins> {
 }
 
 fn selector_origins(source: &str, allow_patterns: bool) -> Result<Origins> {
+    Ok(ordered_selector_origins(source, allow_patterns)?.0)
+}
+
+fn ordered_selector_origins(source: &str, allow_patterns: bool) -> Result<(Origins, Vec<String>)> {
     if source.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with('%') || line.starts_with("---") || line.starts_with("...")
@@ -155,6 +160,7 @@ fn selector_origins(source: &str, allow_patterns: bool) -> Result<Origins> {
     }
     let doc = Document::parse(source)?;
     let mut result = BTreeMap::new();
+    let mut order = Vec::new();
     for (node, value) in mapping(doc.root().ok_or("missing YAML document")?)? {
         if allow_patterns {
             if !selector::valid_selector(&node) {
@@ -175,12 +181,13 @@ fn selector_origins(source: &str, allow_patterns: bool) -> Result<Origins> {
         if names.is_empty() {
             return Err("empty parameter mapping".into());
         }
+        order.push(node.clone());
         result.insert(node, names);
     }
     if result.is_empty() {
         return Err("empty parameter document".into());
     }
-    Ok(result)
+    Ok((result, order))
 }
 
 fn canonical_plain(token: &str) -> bool {
@@ -323,17 +330,20 @@ pub(super) fn node_selection(path: &Path) -> Result<(Vec<String>, bool)> {
 
 // Classify and read the same immutable source so the UI's write mode
 // cannot disagree with the values fetched from that snapshot.
-pub(super) fn read_tui_file(path: &Path, node: &str) -> Result<(BTreeMap<String, Value>, bool)> {
+pub(super) fn read_tui_file(
+    path: &Path,
+    node: &str,
+) -> Result<(BTreeMap<String, Value>, bool, EffectiveOrigins)> {
     let source = read_source(path)?;
     let effective = selector_origins(&source, true)?
         .keys()
         .any(|key| !valid_fqn(key));
-    let values = if effective {
-        read_effective_text(&source, node)?
+    let (values, origins) = if effective {
+        read_effective_text_impl(&source, node, true)?
     } else {
-        read_text(&source, node)?
+        (read_text(&source, node)?, BTreeMap::new())
     };
-    Ok((values, effective))
+    Ok((values, effective, origins))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,27 +404,71 @@ pub(super) fn read_effective_file(path: &Path, node: &str) -> Result<BTreeMap<St
 }
 
 fn read_effective_text(source: &str, node: &str) -> Result<BTreeMap<String, Value>> {
+    Ok(read_effective_text_impl(source, node, false)?.0)
+}
+
+fn read_effective_text_impl(
+    source: &str,
+    node: &str,
+    with_origins: bool,
+) -> Result<(BTreeMap<String, Value>, EffectiveOrigins)> {
     if !valid_fqn(node) {
         return Err("comparison target must be an exact fully qualified node name".into());
     }
-    let origins = selector_origins(source, true)?;
+    let (origins, order) = ordered_selector_origins(source, true)?;
     let scratch = Scratch::new()?;
     let snapshot = scratch.0.join("before.yaml");
     fs::write(&snapshot, source)?;
+    let mut source_values = BTreeMap::new();
     for (pattern, names) in &origins {
         let values = native::read_selector(&snapshot, pattern)?;
         if !names.keys().eq(values.keys()) {
             return Err("source and ROS parameter names disagree".into());
         }
+        if with_origins {
+            source_values.insert(pattern.clone(), values);
+        }
     }
-    let effective = native::read_effective(&snapshot, node)?;
+    let (effective, native_origins) = if with_origins {
+        native::read_effective_with_origins(&snapshot, node)?
+    } else {
+        (native::read_effective(&snapshot, node)?, None)
+    };
     if effective
         .keys()
         .any(|name| !origins.values().any(|names| names.contains_key(name)))
     {
         return Err("source and ROS parameter names disagree".into());
     }
-    Ok(effective)
+    let verified = verified_origins(&effective, &order, &source_values, native_origins);
+    Ok((effective, verified))
+}
+
+// Native selector slices must agree with the full native resolver before
+// returning a provenance record. Here we independently verify source order,
+// unique AST names and the winning selector's exact typed value (including
+// signed zero). A discrepancy makes every attribution unknown.
+fn verified_origins(
+    effective: &BTreeMap<String, Value>,
+    order: &[String],
+    source_values: &Values,
+    provenance: Option<native::Provenance>,
+) -> EffectiveOrigins {
+    let Some(provenance) = provenance else {
+        return BTreeMap::new();
+    };
+    if provenance.selectors.as_slice() != order
+        || !effective.keys().eq(provenance.origins.keys())
+        || provenance.origins.iter().any(|(name, selector)| {
+            source_values
+                .get(selector)
+                .and_then(|values| values.get(name))
+                != effective.get(name)
+        })
+    {
+        return BTreeMap::new();
+    }
+    provenance.origins
 }
 
 // Render only supported ROS scalars; the native parser must reproduce every
@@ -846,6 +900,93 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_provenance_uses_native_precedence_and_typed_source() {
+        let source = concat!(
+            "/robot/controller:\n  ros__parameters:\n    gain: 1.0\n    exact: 7\n",
+            "/robot/**:\n  ros__parameters:\n    gain: 1.0\n    pid:\n      ki: 0.1\n",
+            "/**/controller:\n  ros__parameters:\n    vals: [-0.0, 0.0]\n",
+        );
+        let (values, origins) =
+            read_effective_text_impl(source, "/robot/controller", true).unwrap();
+        assert_eq!(values["gain"], Value::Double(1.0_f64.to_bits()));
+        assert_eq!(
+            origins,
+            BTreeMap::from([
+                ("exact".into(), "/robot/controller".into()),
+                ("gain".into(), "/robot/**".into()),
+                ("pid.ki".into(), "/robot/**".into()),
+                ("vals".into(), "/**/controller".into()),
+            ])
+        );
+        let (_, origins) = read_effective_text_impl(source, "/robot/deep", true).unwrap();
+        assert_eq!(
+            origins,
+            BTreeMap::from([
+                ("gain".into(), "/robot/**".into()),
+                ("pid.ki".into(), "/robot/**".into()),
+            ])
+        );
+        assert!(
+            read_effective_text_impl(
+                "/**: {ros__parameters: {pid.kp: 1.0, pid: {kp: 1.0}}}",
+                "/robot/controller",
+                true,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn mismatched_provenance_is_unknown() {
+        let effective = BTreeMap::from([("gain".into(), Value::Double(0.0_f64.to_bits()))]);
+        let order = vec!["/**".to_owned(), "/robot/controller".to_owned()];
+        let source_values = BTreeMap::from([
+            (
+                "/**".into(),
+                BTreeMap::from([("gain".into(), Value::Double((-0.0_f64).to_bits()))]),
+            ),
+            (
+                "/robot/controller".into(),
+                BTreeMap::from([("gain".into(), Value::Double(0.0_f64.to_bits()))]),
+            ),
+        ]);
+        let provenance = |selectors, selector: &str| {
+            Some(native::Provenance {
+                selectors,
+                origins: BTreeMap::from([("gain".into(), selector.into())]),
+            })
+        };
+        assert!(
+            verified_origins(
+                &effective,
+                &order,
+                &source_values,
+                provenance(order.clone(), "/**"),
+            )
+            .is_empty()
+        );
+        assert!(
+            verified_origins(
+                &effective,
+                &order,
+                &source_values,
+                provenance(order.iter().rev().cloned().collect(), "/robot/controller"),
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            verified_origins(
+                &effective,
+                &order,
+                &source_values,
+                provenance(order.clone(), "/robot/controller"),
+            )["gain"],
+            "/robot/controller"
+        );
+        assert!(verified_origins(&effective, &order, &source_values, None).is_empty());
+    }
 
     #[test]
     fn wildcard_read_follows_declaration_order_and_keeps_exact_write_subset() {

@@ -109,7 +109,11 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"Keyboard help", b"Effective YAML: read-only")
             assert "Apply: File" not in screen.text(), screen.text()
             press(b"?/gain\r\r")
-            wait_for(b"Details (read-only)", b"Effective YAML (double)", b"3.5")
+            wait_for(b"Details (read-only)", b"Effective YAML (double)", b"3.5",
+                     b"Defined by: /test/*", b"Shared selector", b"future nodes")
+            press(b"v")
+            wait_for(b"Details (read-only)", b"v: stack", b"Defined by: /test/*",
+                     b"Shared selector", b"future nodes")
             press(b"ase\x1b")
             wait_for(b"Read-only", b"Effective YAML")
             assert "CONFIRM" not in screen.text(), screen.text()

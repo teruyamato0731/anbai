@@ -56,8 +56,13 @@ anbai tui --file robot.yaml --file shared.yaml --node /robot/controller
 When the file includes ROS wildcard selectors, the TUI automatically shows
 **Effective YAML** and marks the comparison **Read-only**. It uses the same
 rclcpp resolution as the CLI [compare](cli.md#compare-yaml-with-a-live-node)
-command, including declaration order and later overrides. This is the resolved
-value, not an indication of which selector supplied it.
+command, including declaration order and later overrides.
+Parameter details show **Defined by** with the last contributing selector,
+including when multiple selectors supply identical values. This attribution
+is verified against the whole-file native resolver and the ordered source
+syntax tree. If attribution cannot be verified, it is shown as **unknown**.
+A shared wildcard definition may affect other current or future nodes;
+knowing the source selector is not permission to edit it.
 
 The Nodes panel lists concrete exact selectors from the file plus the active
 concrete target; wildcard patterns are never selectable as node names. A

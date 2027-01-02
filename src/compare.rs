@@ -9,13 +9,16 @@ use std::{
 
 type Parameters = BTreeMap<String, ParameterValue>;
 
-pub(super) fn read_tui_file(path: &Path, target: &str) -> Result<(Parameters, bool)> {
-    let (values, effective) = preview::read_tui_file(path, target)?;
+pub(super) fn read_tui_file(
+    path: &Path,
+    target: &str,
+) -> Result<(Parameters, bool, BTreeMap<String, String>)> {
+    let (values, effective, origins) = preview::read_tui_file(path, target)?;
     let values = values
         .into_iter()
         .map(|(name, value)| Ok((name, into_ros(value)?)))
         .collect::<Result<_>>()?;
-    Ok((values, effective))
+    Ok((values, effective, origins))
 }
 
 pub(super) fn read_effective_file(path: &Path, target: &str) -> Result<Parameters> {
@@ -165,6 +168,8 @@ pub(super) struct ComparisonRow {
     pub(super) status: Status,
     pub(super) file: Option<Field>,
     pub(super) live: Option<Field>,
+    // Verified wildcard source selector; None also covers absent / unknown.
+    pub(super) origin: Option<String>,
 }
 
 // Keep the comparison typed and shared between CLI and TUI. No parsing of
@@ -197,6 +202,7 @@ pub(super) fn comparison_rows(file: &Parameters, live: &Parameters) -> Result<Ve
                 status,
                 file: field(a)?,
                 live: field(b)?,
+                origin: None,
             })
         })
         .collect()

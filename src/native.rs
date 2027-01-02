@@ -21,7 +21,14 @@ unsafe extern "C" {
     fn anbai_read_close(handle: *mut c_void);
     fn anbai_read_count(handle: *const c_void) -> usize;
     fn anbai_read_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
-    fn anbai_effective_open(path: *const c_char, node: *const c_char) -> *mut c_void;
+    fn anbai_effective_open(
+        path: *const c_char,
+        node: *const c_char,
+        with_origins: i32,
+    ) -> *mut c_void;
+    fn anbai_effective_selector_count(handle: *const c_void) -> usize;
+    fn anbai_effective_selector(handle: *const c_void, index: usize) -> *const c_char;
+    fn anbai_effective_origin(handle: *const c_void, index: usize) -> *const c_char;
     fn anbai_effective_close(handle: *mut c_void);
     fn anbai_effective_count(handle: *const c_void) -> usize;
     fn anbai_effective_item(handle: *const c_void, p: usize, e: usize, out: *mut Item) -> i32;
@@ -31,7 +38,7 @@ unsafe extern "C" {
 enum Reader {
     Exact,
     Selector,
-    Effective,
+    Effective { with_origins: bool },
 }
 
 struct Handle(NonNull<c_void>, Reader);
@@ -41,7 +48,7 @@ impl Drop for Handle {
         unsafe {
             match self.1 {
                 Reader::Exact | Reader::Selector => anbai_read_close(self.0.as_ptr()),
-                Reader::Effective => anbai_effective_close(self.0.as_ptr()),
+                Reader::Effective { .. } => anbai_effective_close(self.0.as_ptr()),
             }
         }
     }
@@ -67,7 +74,9 @@ impl Handle {
             match reader {
                 Reader::Exact => anbai_read_open(path.as_ptr(), node.as_ptr()),
                 Reader::Selector => anbai_read_open_selector(path.as_ptr(), node.as_ptr()),
-                Reader::Effective => anbai_effective_open(path.as_ptr(), node.as_ptr()),
+                Reader::Effective { with_origins } => {
+                    anbai_effective_open(path.as_ptr(), node.as_ptr(), i32::from(with_origins))
+                }
             }
         })
         .map(|handle| Self(handle, reader))
@@ -88,7 +97,7 @@ impl Handle {
                 Reader::Exact | Reader::Selector => {
                     anbai_read_item(self.0.as_ptr(), p, e, &mut item)
                 }
-                Reader::Effective => anbai_effective_item(self.0.as_ptr(), p, e, &mut item),
+                Reader::Effective { .. } => anbai_effective_item(self.0.as_ptr(), p, e, &mut item),
             }
         };
         if success == 0 {
@@ -120,7 +129,7 @@ impl Handle {
         let count = unsafe {
             match self.1 {
                 Reader::Exact | Reader::Selector => anbai_read_count(self.0.as_ptr()),
-                Reader::Effective => anbai_effective_count(self.0.as_ptr()),
+                Reader::Effective { .. } => anbai_effective_count(self.0.as_ptr()),
             }
         };
         for p in 0..count {
@@ -159,7 +168,55 @@ pub(super) fn read_selector(path: &Path, selector: &str) -> Result<BTreeMap<Stri
 }
 
 pub(super) fn read_effective(path: &Path, fqn: &str) -> Result<BTreeMap<String, Value>> {
-    Handle::open(path, fqn, Reader::Effective)?.read()
+    Handle::open(
+        path,
+        fqn,
+        Reader::Effective {
+            with_origins: false,
+        },
+    )?
+    .read()
+}
+
+pub(super) struct Provenance {
+    pub(super) selectors: Vec<String>,
+    pub(super) origins: BTreeMap<String, String>,
+}
+
+pub(super) fn read_effective_with_origins(
+    path: &Path,
+    fqn: &str,
+) -> Result<(BTreeMap<String, Value>, Option<Provenance>)> {
+    let handle = Handle::open(path, fqn, Reader::Effective { with_origins: true })?;
+    let values = handle.read()?;
+    // This is a best-effort source attribution for a read-only display.
+    // Return unknown on any incompleteness instead of guessing.
+    let provenance = (|| -> Result<Provenance> {
+        // SAFETY: the effective handle owns these strings until close.
+        let count = unsafe { anbai_effective_selector_count(handle.0.as_ptr()) };
+        if count == 0 {
+            return Err("native provenance unavailable".into());
+        }
+        let mut selectors = Vec::with_capacity(count);
+        for index in 0..count {
+            let ptr = unsafe { anbai_effective_selector(handle.0.as_ptr(), index) };
+            selectors.push(handle.copy_string(ptr)?);
+        }
+        let count = unsafe { anbai_effective_count(handle.0.as_ptr()) };
+        let mut origins = BTreeMap::new();
+        for index in 0..count {
+            let item = handle.item(index, 0)?;
+            let name = handle.copy_string(item.name)?;
+            let ptr = unsafe { anbai_effective_origin(handle.0.as_ptr(), index) };
+            let origin = handle.copy_string(ptr)?;
+            if origins.insert(name, origin).is_some() {
+                return Err("duplicate native provenance".into());
+            }
+        }
+        Ok(Provenance { selectors, origins })
+    })()
+    .ok();
+    Ok((values, provenance))
 }
 
 impl Value {
