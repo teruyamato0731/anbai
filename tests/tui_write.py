@@ -7,6 +7,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -115,7 +116,7 @@ class Screen:
         # should inspect the dialog itself, not passive background values.
         lines = self.text().splitlines()
         for top, line in enumerate(lines):
-            for title in ("╭─CONFIRM", "╭─No changes"):
+            for title in ("╭─CONFIRM", "╭─No changes", "╭─Shell command"):
                 left = line.find(title)
                 if left < 0:
                     continue
@@ -141,7 +142,7 @@ class Terminal:
         self.process = subprocess.Popen(
             ["/anbai", "tui", str(path), target], stdin=self.slave,
             stdout=self.slave, stderr=self.slave,
-            env={**os.environ, "TERM": "xterm-256color"},
+            env={**os.environ, "TERM": "xterm-256color", "SHELL": "/bin/sh"},
         )
         self.transcript = bytearray()
         self.answered = 0
@@ -241,6 +242,39 @@ def test(directory):
     path.write_bytes(source)
     before = cli("fetch", TARGET)
     with Terminal(path, TARGET) as term:
+        # The shell prompt executes only the entered command after explicit
+        # Enter, with the real terminal restored, then refreshes the target.
+        marker = directory / "shell-marker"
+        command = f"printf ok > {shlex.quote(str(marker))}; printf SHELL_TEST_OK; exit 7"
+        term.press(b":")
+        term.wait(b"Shell command", b"Enter: run")
+        term.press(command.encode())
+        term.wait(b"SHELL_TEST_OK")
+        assert not marker.exists()
+        term.press(b"\x1b")
+        term.wait(b"a: apply", b"s: save")
+        assert not marker.exists()
+        term.press(b":")
+        term.wait(b"Shell command")
+        # A bracketed paste with a newline is rejected in its entirety.
+        term.press(b"\x1b[200~echo unsafe\nexit\x1b[201~")
+        term.press(b"\r")
+        term.wait(b"a: apply", b"s: save")
+        assert not marker.exists()
+        term.press(b":")
+        term.wait(b"Shell command")
+        term.press(command.encode())
+        term.wait(b"SHELL_TEST_OK")
+        term.press(b"\r")
+        term.wait(b"Press Enter to return to anbai...")
+        assert marker.read_text() == "ok"
+        assert termios.tcgetattr(term.slave) == term.initial
+        assert b"\x1b[?1049l" in term.transcript
+        term.press(b"\r")
+        term.wait(b"Shell command: exit status: 7", b"a: apply", b"s: save")
+        marker.unlink()
+        assert cli("fetch", TARGET) == before
+
         # Filter/selection does not narrow the whole-file plan.
         term.press(b"d")
         term.wait(b"Differences only")

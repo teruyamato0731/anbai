@@ -199,9 +199,9 @@ def tui(path, quit_key, refresh=False, editor=None, choose=False, target_editor=
             wait_for(b"All parameters", b"a: apply", b"s: save")
         press(b"?")
         wait_for(b"Keyboard help", b"Apply: File -> Live", b"Find parameter names", b"Parameter details")
-        # The last status markers need scrolling
-        # on a 24-row terminal. Assert the actual visible scroll result.
-        press(b"jjj")
+        # The shell command adds a help row; scroll to the last status
+        # marker on the 24-row terminal and assert the visible result.
+        press(b"jjjjj")
         wait_for(b"Keyboard help", b"Live only")
         press(b"asre\t\r")
         wait_for(b"Keyboard help", b"Live only")
