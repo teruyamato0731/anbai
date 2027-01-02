@@ -46,7 +46,7 @@ def demo(direction):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             pump()
-            visible = transcript if raw else " ".join(screen.text().split()).encode()
+            visible = transcript if raw else " ".join(screen.active_text().split()).encode()
             if all(token in visible for token in tokens):
                 return 0
             for i, alternative in enumerate(alternatives, 1):
