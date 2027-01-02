@@ -9,11 +9,13 @@ use std::{
 
 type Parameters = BTreeMap<String, ParameterValue>;
 
-pub(super) fn read_file(path: &Path, target: &str) -> Result<Parameters> {
-    preview::read_file(path, target)?
+pub(super) fn read_tui_file(path: &Path, target: &str) -> Result<(Parameters, bool)> {
+    let (values, effective) = preview::read_tui_file(path, target)?;
+    let values = values
         .into_iter()
         .map(|(name, value)| Ok((name, into_ros(value)?)))
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((values, effective))
 }
 
 pub(super) fn read_effective_file(path: &Path, target: &str) -> Result<Parameters> {

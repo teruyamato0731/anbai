@@ -8,7 +8,7 @@ anbai tui robot.yaml
 anbai tui --file robot.yaml --file sensors.yaml
 ```
 
-The TUI uses the same exact-selector, typed snapshots and
+The TUI uses the same typed snapshots and
 [comparison semantics](cli.md#compare-yaml-with-a-live-node) as `compare`.
 It requires an interactive terminal. The first read starts automatically.
 
@@ -37,11 +37,38 @@ single node keeps the parameter-only layout. Mouse clicks focus and highlight
 a row; the wheel moves the cursor or scrolls a read-only panel. Clicks do not
 change the active file/node or confirm a write.
 
-With multiple files, the active file and exact YAML node form one target.
+With multiple files, the active file and concrete node name form one target.
 Files are not merged and a repeated node name in different files remains a
 separate target. Optional `--node` selects the initial node in the first file.
-Selecting a file reads its YAML nodes, not the live graph. Changing the pair
+Selecting a file reads its exact YAML node names, not the live graph. Changing the pair
 discards the previous snapshot and reads the new target without writing.
+
+## Wildcard selectors (read-only)
+
+Use the ordinary TUI command with a concrete node name, even if that node
+does not have an exact selector in the file:
+
+```sh
+anbai tui shared.yaml /robot/controller
+anbai tui --file robot.yaml --file shared.yaml --node /robot/controller
+```
+
+When the file includes ROS wildcard selectors, the TUI automatically shows
+**Effective YAML** and marks the comparison **Read-only**. It uses the same
+rclcpp resolution as the CLI [compare](cli.md#compare-yaml-with-a-live-node)
+command, including declaration order and later overrides. This is the resolved
+value, not an indication of which selector supplied it.
+
+The Nodes panel lists concrete exact selectors from the file plus the active
+concrete target; wildcard patterns are never selectable as node names. A
+wildcard-only initial file requires an explicit concrete target. When selecting
+a wildcard file from a multi-file workspace, the current concrete target is
+retained. If no selector matches it, the comparison reports an error.
+
+Apply, Save, and editor shortcuts (including parameter details) are disabled
+for the entire wildcard file, even for parameters also defined by an exact
+selector. This avoids ambiguous source edits and accidental changes to shared
+definitions. Select an exact-only file to use the normal write workflow.
 
 ## Parameter comparison
 
