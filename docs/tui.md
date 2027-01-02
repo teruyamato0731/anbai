@@ -27,6 +27,7 @@ It requires an interactive terminal. The first read starts automatically.
 | `n` / `N` | Next / previous match |
 | `r` | Refresh the current target |
 | `e` | Open the external editor |
+| `:` | Run a shell command |
 | `a` / `s` (parameters) | Prepare Apply / Save for all file parameters |
 | Shift+S (wildcard parameter list) | Review Save of all winning exact and shared definitions |
 | `a` / `s` (details) | Prepare Apply / Save for this different parameter only |
@@ -242,3 +243,20 @@ input.
 
 To try both directions without hardware, see the [disposable Docker demo](../examples/docker/README.md)
 (no host ROS 2 or Rust required) or the [native demo](../examples/README.md).
+
+
+## Shell commands
+
+Press `:` to open a shell command prompt in an idle TUI. For instance,
+enter `ros2 topic list` or `ros2 node info /robot/controller`. Edit with
+arrows, Home/End, Backspace/Delete and Ctrl-U. Enter runs the typed command;
+Esc cancels it. Multiline bracketed paste is rejected. The prompt is unavailable
+during sync confirmation or an in-flight operation.
+
+Anbai restores the terminal, invokes `$SHELL -c` (or `/bin/sh -c` if unset),
+and leaves the output visible until you press Enter to return. The subprocess
+inherits the original working directory and environment, including ROS
+configuration. It may change files or live nodes just as a normal shell
+command can; anbai does not sandbox or automatically approve those operations.
+The TUI refreshes once after the command exits, and the exit status is shown.
+Commands are not saved as history or interpolated with parameter values.

@@ -7,8 +7,8 @@ use crate::{
     write::{Direction, ModeChanged, Plan, Scope},
 };
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     Frame,
@@ -23,7 +23,7 @@ use ratatui::{
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{self, Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -42,6 +42,7 @@ enum Action {
     Refresh,
     Edit,
     EditParameter(String),
+    Shell(String),
     Prepare(Direction, Scope),
     Execute,
     Quit,
@@ -273,6 +274,7 @@ fn shortcut_line(
         (if wide { "r: refresh" } else { "r" }, Style::default()),
         (if wide { "q: quit" } else { "q" }, Style::default()),
         (if wide { "?: help" } else { "?" }, Style::default()),
+        (": shell", Style::default()),
         ("Enter: detail", Style::default()),
         ("j/k: select", Style::default()),
     ]);
@@ -390,11 +392,39 @@ struct Search {
     previous_selection: Option<String>,
 }
 
+const SHELL_INPUT_LIMIT: usize = 4096;
+
+#[derive(Default)]
+struct ShellInput {
+    chars: Vec<char>,
+    cursor: usize,
+}
+
+impl ShellInput {
+    fn insert(&mut self, text: &str) {
+        // Bracketed paste is data, not keystrokes. Reject multiline/control
+        // input instead of silently executing or changing its meaning.
+        if text.chars().any(char::is_control)
+            || self.chars.len().saturating_add(text.chars().count()) > SHELL_INPUT_LIMIT
+        {
+            return;
+        }
+        let count = text.chars().count();
+        drop(self.chars.splice(self.cursor..self.cursor, text.chars()));
+        self.cursor += count;
+    }
+
+    fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+}
+
 struct App {
     rows: Vec<ComparisonRow>,
     differences_only: bool,
     query: String,
     search: Option<Search>,
+    shell: Option<ShellInput>,
     selection: TableState,
     has_snapshot: bool,
     effective: bool,
@@ -418,6 +448,7 @@ impl App {
             differences_only: false,
             query: String::new(),
             search: None,
+            shell: None,
             selection: TableState::default(),
             has_snapshot: false,
             effective: false,
@@ -526,6 +557,48 @@ impl App {
             _ => return Action::None,
         }
         self.jump_match(true, true);
+        Action::None
+    }
+
+    fn handle_shell(&mut self, key: KeyEvent) -> Action {
+        let Some(input) = &mut self.shell else {
+            return Action::None;
+        };
+        let normal = key.modifiers == KeyModifiers::NONE;
+        let press = key.kind == KeyEventKind::Press;
+        match key.code {
+            KeyCode::Esc if normal && press => self.shell = None,
+            KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => self.shell = None,
+            KeyCode::Enter if normal && press => {
+                let command = input.text();
+                self.shell = None;
+                if !command.trim().is_empty() {
+                    self.panel = None;
+                    self.can_confirm = false;
+                    self.must_refresh = true;
+                    return Action::Shell(command);
+                }
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                input.chars.clear();
+                input.cursor = 0;
+            }
+            KeyCode::Left if normal => input.cursor = input.cursor.saturating_sub(1),
+            KeyCode::Right if normal => input.cursor = (input.cursor + 1).min(input.chars.len()),
+            KeyCode::Home if normal => input.cursor = 0,
+            KeyCode::End if normal => input.cursor = input.chars.len(),
+            KeyCode::Backspace if normal && input.cursor > 0 => {
+                input.cursor -= 1;
+                input.chars.remove(input.cursor);
+            }
+            KeyCode::Delete if normal && input.cursor < input.chars.len() => {
+                input.chars.remove(input.cursor);
+            }
+            KeyCode::Char(ch) if normal || key.modifiers == KeyModifiers::SHIFT => {
+                input.insert(&ch.to_string());
+            }
+            _ => {}
+        }
         Action::None
     }
 
@@ -695,6 +768,9 @@ impl App {
         if self.search.is_some() {
             return self.handle_search(key);
         }
+        if self.shell.is_some() {
+            return self.handle_shell(key);
+        }
         if quit_key(key) {
             return Action::Quit;
         }
@@ -721,6 +797,13 @@ impl App {
                 KeyCode::Up | KeyCode::Char('k') => preview.scroll.up(),
                 _ => {}
             }
+            return Action::None;
+        }
+        if key.code == KeyCode::Char(':')
+            && key.kind == KeyEventKind::Press
+            && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
+        {
+            self.shell = Some(ShellInput::default());
             return Action::None;
         }
         let help_key = key.code == KeyCode::Char('?')
@@ -1218,7 +1301,7 @@ impl App {
     }
 
     fn recovery_hint(&self) -> &'static str {
-        "r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help"
+        "r: refresh | 1/2/3: panel | Tab | q: quit | e: edit | ?: help | : shell"
     }
 
     fn render(&mut self, frame: &mut Frame, target: &str, path: &Path) {
@@ -1310,6 +1393,52 @@ impl App {
             self.render_comparison(frame, target, path, area, None);
         }
         self.render_preview(frame);
+        self.render_shell_prompt(frame);
+    }
+
+    fn render_shell_prompt(&self, frame: &mut Frame) {
+        let Some(input) = &self.shell else {
+            return;
+        };
+        let screen = frame.area();
+        let area = if screen.width >= 48 && screen.height >= 8 {
+            let width = (screen.width - 4).min(100);
+            Rect::new(
+                screen.x + (screen.width - width) / 2,
+                screen.y + (screen.height - 5) / 2,
+                width,
+                5,
+            )
+        } else {
+            screen
+        };
+        frame
+            .buffer_mut()
+            .set_style(screen, Style::default().add_modifier(Modifier::DIM));
+        frame.render_widget(Clear, area);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title_top(padded_title(Line::raw("Shell command")));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let [command, footer] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        let prefix: String = input.chars[..input.cursor].iter().collect();
+        let column = Line::raw(format!(": {prefix}")).width();
+        let offset = column.saturating_sub(usize::from(command.width).saturating_sub(1));
+        frame.render_widget(
+            Paragraph::new(format!(": {}", input.text())).scroll((0, offset as u16)),
+            command,
+        );
+        frame.render_widget(
+            Paragraph::new(if footer.width >= 50 {
+                "Enter: run | Esc: cancel | Ctrl+U: clear"
+            } else {
+                "Enter: run | Esc: cancel"
+            }),
+            footer,
+        );
+        frame.set_cursor_position((command.x + (column - offset) as u16, command.y));
     }
 
     fn render_preview(&mut self, frame: &mut Frame) {
@@ -1352,6 +1481,7 @@ Mouse    Click row, wheel to scroll\n\
 1/2/3    Files / Nodes / Parameters\n\
 Tab      Cycle panels\n\
 e        Edit YAML / jump to parameter from details\n\
+:        Run a shell command\n\
 v        Toggle detail layout\n\
 q/Ctrl-C Quit\n\n\
 Apply / Save confirmation:\n\
@@ -1373,6 +1503,7 @@ S        Save all winning exact and shared definitions; review impact.\n\
 s in details: save this parameter; shared definitions require impact review.\n\
 Shared Save: Enter/y confirms after full review; Esc/n cancels.\n\
 e        Edit YAML / jump to the current winning definition.\n\
+:        Run a shell command.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
@@ -1978,6 +2109,25 @@ fn poll_work(app: &mut App, pending: &mut Option<Worker>) -> Option<Job> {
 enum SessionExit {
     Quit,
     Edit(Option<String>),
+    Shell(String),
+}
+
+// The external command is supplied by the terminal user. Like editor
+// handoff, run it only after the alternate screen and raw mode are restored.
+fn run_shell(command: &str) -> String {
+    let shell = env::var_os("SHELL")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    let notice = match Command::new(shell).arg("-c").arg(command).status() {
+        Ok(status) if status.success() => "Shell command completed".to_owned(),
+        Ok(status) => format!("Shell command: {status}"),
+        Err(error) => format!("Shell command failed to start: {error}"),
+    };
+    println!("\n{notice}");
+    print!("Press Enter to return to anbai...");
+    let _ = io::stdout().flush();
+    let _ = io::stdin().read_line(&mut String::new());
+    notice
 }
 
 fn editor_arguments(
@@ -2381,6 +2531,7 @@ impl Workspace {
             }
         }
         app.render_preview(frame);
+        app.render_shell_prompt(frame);
     }
 
     fn render_navigation_footer(&self, frame: &mut Frame, footer: Rect) {
@@ -2388,7 +2539,7 @@ impl Workspace {
             .navigation_error
             .as_deref()
             .unwrap_or(if footer.width >= 70 {
-                "Space: select | 1/2/3: panel | Tab | q: quit | ?: help"
+                "Space: select | 1/2/3: panel | Tab | q: quit | ?: help | : shell"
             } else {
                 "Space: select  1/2/3  Tab  q  ?"
             });
@@ -2408,7 +2559,11 @@ impl Workspace {
     // A mouse event only changes focus/cursor or scrolls a modal. A file or
     // node becomes active with Space/Enter, and writes still need keyboard confirmation.
     fn handle_mouse(&mut self, app: &mut App, mouse: MouseEvent) {
-        if app.busy.is_some() || app.search.is_some() || mouse.modifiers != KeyModifiers::NONE {
+        if app.busy.is_some()
+            || app.search.is_some()
+            || app.shell.is_some()
+            || mouse.modifiers != KeyModifiers::NONE
+        {
             return;
         }
         let scroll_down = match mouse.kind {
@@ -2489,19 +2644,19 @@ impl Workspace {
     }
 }
 
-struct MouseCapture;
+struct InputCapture;
 
-impl MouseCapture {
+impl InputCapture {
     fn enable() -> io::Result<Self> {
         let capture = Self;
-        crossterm::execute!(io::stdout(), EnableMouseCapture)?;
+        crossterm::execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
         Ok(capture)
     }
 }
 
-impl Drop for MouseCapture {
+impl Drop for InputCapture {
     fn drop(&mut self) {
-        let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
+        let _ = crossterm::execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture);
     }
 }
 
@@ -2513,12 +2668,12 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
     let mut app = App::new();
     app.effective = workspace.effective;
     let mut pending = None;
-    let mut editor_notice = None;
+    let mut external_notice = None;
     let result: io::Result<()> = loop {
         let session: io::Result<SessionExit> = ratatui::run(|terminal| {
             // Disable capture before leaving the TUI (including editor handoff).
-            let _mouse = MouseCapture::enable()?;
-            if editor_notice.is_some() {
+            let _input = InputCapture::enable()?;
+            if external_notice.is_some() {
                 while event::poll(Duration::ZERO)? {
                     event::read()?;
                 }
@@ -2534,7 +2689,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                 None,
                 Scope::All,
             );
-            app.notice = editor_notice.take();
+            app.notice = external_notice.take();
             loop {
                 let completed = poll_work(&mut app, &mut pending);
                 if matches!(completed, Some(Job::Prepare(_))) && app.preview.is_some() {
@@ -2567,11 +2722,20 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                         }
                         continue;
                     }
+                    if let Event::Paste(text) = &event {
+                        if let Some(input) = &mut app.shell {
+                            input.insert(text);
+                        }
+                        continue;
+                    }
                     if let Event::Key(key) = event {
                         let size = terminal.size()?;
                         let usable = size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT;
                         if !usable {
                             app.can_confirm = false;
+                            if app.shell.is_some() && key.code == KeyCode::Enter {
+                                continue;
+                            }
                         }
                         // Navigation never runs during a modal or a worker. In particular,
                         // a confirmed plan cannot outlive a change of active file/node.
@@ -2579,6 +2743,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                             && app.preview.is_none()
                             && app.panel.is_none()
                             && app.search.is_none()
+                            && app.shell.is_none()
                             && !quit_key(key)
                         {
                             let press = key.kind == KeyEventKind::Press;
@@ -2610,7 +2775,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                                 }
                             }
                             if workspace.focus != Focus::Parameters
-                                && key.code != KeyCode::Char('?')
+                                && !matches!(key.code, KeyCode::Char('?' | ':'))
                             {
                                 if usable
                                     && normal
@@ -2658,6 +2823,7 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                             Action::EditParameter(name) => {
                                 return Ok(SessionExit::Edit(Some(name)));
                             }
+                            Action::Shell(command) => return Ok(SessionExit::Shell(command)),
                             Action::Refresh => {
                                 workspace.refresh_nodes();
                                 app.effective |= workspace.effective;
@@ -2705,12 +2871,15 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
         match session {
             Ok(SessionExit::Quit) => break Ok(()),
             Ok(SessionExit::Edit(parameter)) => {
-                editor_notice = Some(open_editor(
+                external_notice = Some(open_editor(
                     workspace.path(),
                     parameter
                         .as_deref()
                         .map(|name| (workspace.target.as_str(), name)),
                 ));
+            }
+            Ok(SessionExit::Shell(command)) => {
+                external_notice = Some(run_shell(&command));
             }
             Err(error) => break Err(error),
         }
@@ -3669,6 +3838,44 @@ mod tests {
         assert!(screen.contains("new_gain"));
         assert!(screen.contains("a: apply"));
         assert!(!screen.contains("old_gain"));
+    }
+
+    #[test]
+    fn shell_prompt_is_explicit_editable_and_isolated() {
+        let mut app = App::new();
+        app.finish_refresh(Ok(vec![entry("gain", Status::Different)]));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(app.handle(key(KeyCode::Char(':'))) == Action::None);
+        assert!(display(&mut app, 110, 26).contains("Shell command"));
+        // q and a/s are literal characters while typing, never TUI actions.
+        for ch in "cat q".chars() {
+            assert!(app.handle(key(KeyCode::Char(ch))) == Action::None);
+        }
+        app.handle(key(KeyCode::Left));
+        app.handle(key(KeyCode::Char('x')));
+        app.handle(key(KeyCode::Delete));
+        assert_eq!(app.shell.as_ref().unwrap().text(), "cat x");
+        app.shell.as_mut().unwrap().insert("\nexit");
+        assert_eq!(app.shell.as_ref().unwrap().text(), "cat x");
+        assert!(
+            app.handle(KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key(KeyCode::Enter)
+            }) == Action::None
+        );
+        assert!(app.handle(key(KeyCode::Esc)) == Action::None);
+        assert!(app.shell.is_none());
+        assert!(!app.must_refresh);
+        app.handle(key(KeyCode::Char(':')));
+        assert!(app.handle(key(KeyCode::Enter)) == Action::None);
+        app.handle(key(KeyCode::Char(':')));
+        app.shell.as_mut().unwrap().insert("printf ok");
+        assert!(app.handle(key(KeyCode::Enter)) == Action::Shell("printf ok".into()));
+        assert!(app.must_refresh);
+        assert!(app.shell.is_none());
+        app.busy = Some(Job::Prepare(Direction::Apply));
+        assert!(app.handle(key(KeyCode::Char(':'))) == Action::None);
+        assert!(app.shell.is_none());
     }
 
     #[test]
