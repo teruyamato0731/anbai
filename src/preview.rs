@@ -334,14 +334,20 @@ pub(super) fn read_tui_file(
     path: &Path,
     node: &str,
 ) -> Result<(BTreeMap<String, Value>, bool, EffectiveOrigins)> {
-    let source = read_source(path)?;
-    let effective = selector_origins(&source, true)?
+    read_tui_text(&read_source(path)?, node)
+}
+
+pub(super) fn read_tui_text(
+    source: &str,
+    node: &str,
+) -> Result<(BTreeMap<String, Value>, bool, EffectiveOrigins)> {
+    let effective = selector_origins(source, true)?
         .keys()
         .any(|key| !valid_fqn(key));
     let (values, origins) = if effective {
-        read_effective_text_impl(&source, node, true)?
+        read_effective_text_impl(source, node, true)?
     } else {
-        (read_text(&source, node)?, BTreeMap::new())
+        (read_text(source, node)?, BTreeMap::new())
     };
     Ok((values, effective, origins))
 }
@@ -398,7 +404,8 @@ pub(super) fn read_text(source: &str, node: &str) -> Result<BTreeMap<String, Val
 
 // Read-only comparison for an explicitly selected concrete node. Validate the
 // source subset independently, then delegate effective parameters to rclcpp.
-// Apply, Save, and Preview retain the exact-selector subset.
+// CLI Apply, Save, and Preview retain the exact-selector subset. TUI Apply
+// uses the typed immutable read_tui_text snapshot and verified origins instead.
 pub(super) fn read_effective_file(path: &Path, node: &str) -> Result<BTreeMap<String, Value>> {
     read_effective_text(&read_source(path)?, node)
 }

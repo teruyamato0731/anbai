@@ -111,7 +111,8 @@ class Screen:
 
 
 class Terminal:
-    def __init__(self, path, target):
+    def __init__(self, path, target, effective=False):
+        self.effective = effective
         self.master, self.slave = pty.openpty()
         self.screen = Screen(110, 26)
         self.resize(110, 26)
@@ -176,7 +177,8 @@ class Terminal:
 
     def __enter__(self):
         try:
-            self.wait(b"All parameters", b"a: apply", b"s: save")
+            self.wait(b"All parameters", b"a: apply",
+                      b"Apply only" if self.effective else b"s: save")
             return self
         except BaseException:
             if self.process.poll() is None:
@@ -391,7 +393,122 @@ def test(directory):
     assert sorted(p.name for p in directory.iterdir()) == ["external.yaml", "robot.yaml", "slow.yaml"]
 
 
+def test_wildcard(directory):
+    path = directory / "wildcard.yaml"
+    sibling = "/apply_test/sibling"
+    sibling_before = cli("fetch", sibling)
+    before = cli("fetch", TARGET)
+    shared = (b"/apply_test/*:\n  ros__parameters:\n    gain: 4.0\n"
+              b'    label: "shared"\n'
+              + f"{TARGET}:\n  ros__parameters:\n    gain: 5.0\n".encode())
+    path.write_bytes(shared)
+
+    def refresh(term):
+        term.press(b"r")
+        term.wait(b"Refreshing")
+        term.wait(b"Apply only", b"Effective YAML", b"a: apply")
+
+    def preview(term, *extra):
+        term.press(b"a")
+        term.wait(b"CONFIRM Apply: Effective YAML -> Live ROS",
+                  b"selected live node: /apply_test/target",
+                  b"No YAML changes; other nodes unchanged.", *extra)
+
+    with Terminal(path, TARGET, effective=True) as term:
+        # Save and editor do not enter any write/launch flow.
+        term.press(b"se?")
+        term.wait(b"Effective YAML: apply only", b"Save and editor are disabled")
+        term.press(b"?")
+        term.wait(b"Apply only", b"a: apply")
+        preview(term, b"Scope: all effective parameters for this node only",
+                b"gain", b"label", b"5.0")
+        term.press(b"n")
+        term.wait(b"Apply only", b"a: apply")
+        assert cli("fetch", TARGET) == before
+
+        # Changed mode before preflight blocks both directions until refresh.
+        exact = f"{TARGET}:\n  ros__parameters:\n    gain: 5.0\n".encode()
+        path.write_bytes(exact)
+        term.press(b"a")
+        term.wait(b"Plan rejected", b"YAML mode changed")
+        assert cli("fetch", TARGET) == before
+        path.write_bytes(shared)
+        refresh(term)
+
+        # Any source byte change after preview rejects the frozen plan.
+        preview(term)
+        path.write_bytes(shared + b"# changed\n")
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"no update sent")
+        assert cli("fetch", TARGET) == before
+        path.write_bytes(shared)
+        refresh(term)
+
+        # Only the exact override wins for gain, without applying shared label.
+        term.press(b"/gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (apply only)", b"a: apply this", b"gain",
+                  b"Defined by: /apply_test/target")
+        preview(term, b'Scope: parameter "gain" only', b"5.0")
+        term.press(b"y")
+        term.wait(b"applied 1 parameter(s)", b"verified 1 file parameter(s)")
+        term.wait(b"Apply only", b"a: apply")
+        applied = cli("fetch", TARGET)
+        assert applied == before.replace('"gain"\tdouble\t1.0', '"gain"\tdouble\t5.0')
+        assert applied != before
+        assert cli("fetch", sibling) == sibling_before and path.read_bytes() == shared
+
+        # The list Apply remains all effective parameters despite Find.
+        preview(term, b"Scope: all effective parameters for this node only", b"label")
+        term.press(b"y")
+        term.wait(b"applied 1 parameter(s)", b"verified 2 file parameter(s)")
+        term.wait(b"Apply only", b"a: apply")
+        applied = cli("fetch", TARGET)
+        assert '"label"\tstring\t"shared"' in applied
+        assert '"gain"\tdouble\t5.0' in applied
+        assert cli("fetch", sibling) == sibling_before and path.read_bytes() == shared
+
+        # A changed live value inside the frozen scope refuses execution.
+        changed_source = shared.replace(b"gain: 5.0", b"gain: 7.0")
+        path.write_bytes(changed_source)
+        refresh(term)
+        preview(term)
+        external = directory / "wildcard-live-change.yaml"
+        external.write_bytes(exact.replace(b"gain: 5.0", b"gain: 6.0"))
+        cli("apply", external, TARGET, "-y")
+        changed = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"no update sent")
+        assert cli("fetch", TARGET) == changed
+        assert path.read_bytes() == changed_source
+
+        # Atomic rejection cannot modify the shared label either.
+        rejected = shared.replace(b"gain: 5.0", b"gain: 11.0").replace(b'"shared"', b'"reject"')
+        path.write_bytes(rejected)
+        refresh(term)
+        preview(term, b"11.0", b"label")
+        term.press(b"y")
+        term.wait(b"atomic update rejected", b"gain too high")
+        assert cli("fetch", TARGET) == changed
+        assert cli("fetch", sibling) == sibling_before and path.read_bytes() == rejected
+
+        # Exact snapshot becoming wildcard before a write must also fail closed.
+        path.write_bytes(exact)
+        term.press(b"r")
+        term.wait(b"Refreshing")
+        term.wait(b"a: apply", b"s: save")
+        path.write_bytes(shared)
+        term.press(b"s")
+        term.wait(b"Plan rejected", b"YAML mode changed")
+        assert cli("fetch", TARGET) == changed
+        assert cli("fetch", sibling) == sibling_before and path.read_bytes() == shared
+
+
 if __name__ == "__main__":
+    # Separate runs give the exact and wildcard scenarios fresh fixtures.
+    wildcard_only = sys.argv[1:] == ["--wildcard"]
+    assert not sys.argv[1:] or wildcard_only, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -405,11 +522,14 @@ if __name__ == "__main__":
                 time.sleep(0.1)
             else:
                 raise AssertionError("fixture startup timed out")
-            test(directory)
+            if wildcard_only:
+                test_wildcard(directory)
+            else:
+                test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            assert transcript.count(b"TARGET_SET_ENTERED") == 5, transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == 1, transcript
-            print("ANBAI_TUI_WRITE_PASS")
+            assert transcript.count(b"TARGET_SET_ENTERED") == (4 if wildcard_only else 5), transcript
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only else 1), transcript
+            print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")
         finally:
             fixture.kill()
             fixture.wait()

@@ -302,8 +302,8 @@ fn shortcut_line(
         }
     }
     if effective {
-        items.retain(|(label, _)| !matches!(*label, "a: apply" | "s: save" | "e: edit" | "e"));
-        items.insert(0, ("Read-only", Style::default().fg(Color::Yellow)));
+        items.retain(|(label, _)| !matches!(*label, "s: save" | "e: edit" | "e"));
+        items.insert(0, ("Apply only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
     let mut used = 0;
@@ -660,7 +660,7 @@ impl App {
         if let Some(preview) = &mut self.preview {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter
-                    if !self.effective && self.can_confirm && confirmation_key(key) =>
+                    if self.can_confirm && confirmation_key(key) =>
                 {
                     return Action::Execute;
                 }
@@ -691,7 +691,7 @@ impl App {
                 return Action::EditParameter(name);
             }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
-                && !self.effective
+                && (!self.effective || key.code == KeyCode::Char('a'))
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && self.has_snapshot
@@ -802,7 +802,7 @@ impl App {
                 return Action::Edit;
             }
             KeyCode::Char('a') | KeyCode::Char('s')
-                if !self.effective
+                if (!self.effective || key.code == KeyCode::Char('a'))
                     && key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
                     && self.busy.is_none()
@@ -841,7 +841,7 @@ impl App {
             frame.render_widget(
                 Paragraph::new(format!(
                     "{}{target} | {}",
-                    if self.effective { "Read-only | " } else { "" },
+                    if self.effective { "Apply only | " } else { "" },
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
@@ -1006,7 +1006,7 @@ impl App {
                     format!(
                         "{}{}{filter} ({}) | {target} <-> {path:?}",
                         if self.show_target { "[3]─" } else { "" },
-                        if self.effective { "Read-only | " } else { "" },
+                        if self.effective { "Apply only | " } else { "" },
                         entries.len()
                     ),
                     if self.parameter_focus {
@@ -1208,6 +1208,7 @@ impl App {
                 frame,
                 preview.plan.direction(),
                 preview.plan.count(),
+                preview.plan.effective(),
                 preview.plan.description(),
                 &mut preview.scroll,
             );
@@ -1261,8 +1262,11 @@ Status symbols:\n\
 ↓  Live only";
 
 const HELP_EFFECTIVE: &str = "\
-Effective YAML: read-only\n\
-Apply, Save and editor shortcuts are disabled.\n\n\
+Effective YAML: apply only\n\
+a        Apply all effective values to the selected node only.\n\
+a in details: apply this parameter only.\n\
+No YAML changes; Save and editor are disabled.\n\
+Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
 Enter    Keep find; Esc restores; Ctrl+U clears; Backspace deletes\n\
@@ -1402,7 +1406,17 @@ fn render_detail(
     let name = detail_value(&row.name.escape_debug().to_string());
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
-    let controls = if effective {
+    let controls = if effective && row.status == Status::Different {
+        if columns_available && prefer_columns {
+            "a: apply this | Esc: close | j/k: scroll | v: stack"
+        } else if columns_available {
+            "a: apply this | Esc: close | j/k: scroll | v: side by side"
+        } else if area.width >= 50 {
+            "a: apply this | Esc: close | j/k: scroll"
+        } else {
+            "a:apply this Esc:close"
+        }
+    } else if effective {
         if columns_available && prefer_columns {
             "Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
@@ -1441,7 +1455,7 @@ fn render_detail(
         render_read_only_panel(
             frame,
             if effective {
-                "Details (read-only)"
+                "Details (apply only)"
             } else {
                 "Parameter details"
             },
@@ -1471,7 +1485,7 @@ fn render_detail_columns(
     let (marker, style) = status_marker(row.status);
     frame.render_widget(
         Paragraph::new(if effective {
-            "Details (read-only)"
+            "Details (apply only)"
         } else {
             "Parameter details"
         })
@@ -1586,13 +1600,29 @@ fn render_plan(
     frame: &mut Frame,
     direction: Direction,
     count: usize,
+    effective: bool,
     description: &str,
     scroll: &mut PanelScroll,
 ) {
     let area = frame.area();
     let bordered = area.width >= 48 && area.height >= 10;
     let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    let heading = direction_heading(direction, area.width < 64, count);
+    let heading = if effective {
+        let (file, live) = if area.width < 64 {
+            ("Eff.", "Live")
+        } else {
+            ("Effective YAML", "Live ROS")
+        };
+        Line::from(vec![
+            Span::styled("CONFIRM Apply: ", direction_style(direction)),
+            Span::styled(file, Style::default().fg(FILE_COLOR)),
+            Span::raw(" -> "),
+            Span::styled(live, Style::default().fg(LIVE_COLOR)),
+            Span::raw(format!(" ({count})")),
+        ])
+    } else {
+        direction_heading(direction, area.width < 64, count)
+    };
     let body = if bordered {
         Block::bordered()
             .border_type(BorderType::Rounded)
@@ -1689,8 +1719,17 @@ fn start_work(
     if pending.is_some() {
         return;
     }
-    if app.effective && matches!(job, Job::Prepare(_) | Job::Execute) {
-        app.notice = Some("Effective YAML is read-only".into());
+    if app.effective && job == Job::Prepare(Direction::Save) {
+        app.notice = Some("Save is disabled for Effective YAML".into());
+        return;
+    }
+    if job == Job::Execute
+        && plan
+            .as_ref()
+            .is_some_and(|p| p.effective() != app.effective)
+    {
+        app.error = Some("YAML mode changed; refresh first; no write".into());
+        app.must_refresh = true;
         return;
     }
     if job != Job::RefreshAfterWrite {
@@ -1702,6 +1741,7 @@ fn start_work(
     } else {
         app.busy = Some(job);
     }
+    let expected_effective = app.effective;
     let path = path.to_owned();
     let target = target.to_owned();
     let (sender, receiver) = mpsc::channel();
@@ -1713,7 +1753,8 @@ fn start_work(
                     comparison_snapshot(&path, &target).map_err(|e| e.to_string()),
                 ),
                 Job::Prepare(direction) => Output::Prepared(
-                    Plan::prepare(&path, &target, direction, scope).map_err(|e| e.to_string()),
+                    Plan::prepare(&path, &target, direction, scope, expected_effective)
+                        .map_err(|e| e.to_string()),
                 ),
                 Job::Execute => Output::Executed(
                     plan.ok_or_else(|| "missing confirmed plan".to_owned())
@@ -2493,12 +2534,15 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
         match session {
             Ok(SessionExit::Quit) => break Ok(()),
             Ok(SessionExit::Edit(parameter)) => {
-                editor_notice = Some(open_editor(
-                    workspace.path(),
-                    parameter
-                        .as_deref()
-                        .map(|name| (workspace.target.as_str(), name)),
-                ));
+                editor_notice = Some(match preview::node_selection(workspace.path()) {
+                    Ok((_, false)) => open_editor(
+                        workspace.path(),
+                        parameter
+                            .as_deref()
+                            .map(|name| (workspace.target.as_str(), name)),
+                    ),
+                    _ => "Editor not opened: YAML mode unavailable or effective; refresh".into(),
+                });
             }
             Err(error) => break Err(error),
         }
@@ -2600,7 +2644,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_snapshot_disables_all_write_and_editor_shortcuts() {
+    fn effective_snapshot_allows_only_apply_shortcuts() {
         let mut app = App::new();
         finish(
             &mut app,
@@ -2609,42 +2653,46 @@ mod tests {
         let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         for (width, height) in [(110, 24), (32, 8)] {
             let screen = display(&mut app, width, height);
-            assert!(screen.contains("Read-only"), "{screen}");
+            assert!(screen.contains("Apply only"), "{screen}");
             assert!(
-                !screen.contains("a: apply") && !screen.contains("s: save"),
+                screen.contains("a: apply") && !screen.contains("s: save"),
                 "{screen}"
             );
             assert!(!screen.contains("e: edit"), "{screen}");
         }
-        for key in ['a', 's', 'e'] {
+        for key in ['s', 'e'] {
             assert!(app.handle(press(key)) == Action::None);
         }
+        assert!(app.handle(press('a')) == Action::Prepare(Direction::Apply, Scope::All));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
-        for key in ['a', 's', 'e'] {
+        for key in ['s', 'e'] {
             assert!(app.handle(press(key)) == Action::None);
         }
         let details = display(&mut app, 110, 24);
         assert!(
-            details.contains("Details (read-only)") && details.contains("Effective YAML"),
+            details.contains("Details (apply only)") && details.contains("Effective YAML"),
             "{details}"
         );
         assert!(
-            !details.contains("apply this")
+            details.contains("apply this")
                 && !details.contains("save this")
                 && !details.contains("e: edit"),
             "{details}"
         );
-        app.handle(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(
+            app.handle(press('a'))
+                == Action::Prepare(Direction::Apply, Scope::Parameter("gain".into()))
+        );
         app.handle(press('?'));
         let help = display(&mut app, 110, 24);
-        assert!(help.contains("Effective YAML: read-only"), "{help}");
+        assert!(help.contains("Effective YAML: apply only"), "{help}");
         assert!(!help.contains("Apply: File"), "{help}");
         app.handle(press('?'));
         let mut worker = None;
         start_work(
             &mut app,
             &mut worker,
-            Job::Prepare(Direction::Apply),
+            Job::Prepare(Direction::Save),
             Path::new("unused"),
             "/node",
             None,
@@ -3454,7 +3502,7 @@ mod tests {
         let draw = |scroll: &mut PanelScroll, width, height| {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
-                .draw(|frame| render_plan(frame, Direction::Save, 2, &description, scroll))
+                .draw(|frame| render_plan(frame, Direction::Save, 2, false, &description, scroll))
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let screen = (0..height)
