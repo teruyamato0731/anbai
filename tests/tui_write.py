@@ -120,11 +120,14 @@ class Screen:
                 if left < 0:
                     continue
                 right = line.find("╮", left)
-                if right < 0:
-                    continue
-                for bottom in range(top + 1, len(lines)):
-                    if lines[bottom][left] == "╰" and lines[bottom][right] == "╯":
-                        return "\n".join(row[left:right + 1] for row in lines[top:bottom + 1])
+                if right >= 0:
+                    for bottom in range(top + 1, len(lines)):
+                        if lines[bottom][left] == "╰" and lines[bottom][right] == "╯":
+                            return "\n".join(row[left:right + 1] for row in lines[top:bottom + 1])
+                # PTY reads can split a single redraw before the bottom
+                # border arrives. Do not match passive background content
+                # as if it were the completed confirmation.
+                return ""
         return self.text()
 
 
