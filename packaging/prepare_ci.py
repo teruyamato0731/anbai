@@ -99,6 +99,14 @@ def verify_candidate(data, artifact, version, commit, distro, arch, repo):
     ):
         raise ValueError(f"Candidate ROS image mismatch: {root}")
 
+    verify_release_archive(archive, version, commit, distro, arch, repo, audit=files)
+    return archive_name, files
+
+
+
+def verify_release_archive(archive, version, commit, distro, arch, repo, *, audit=None):
+    """Verify release contents and return only validated regular files."""
+    root = f"anbai-{version}-ros-{distro}-linux-{arch}"
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         members = tar.getmembers()
         names = [member.name for member in members]
@@ -118,10 +126,19 @@ def verify_candidate(data, artifact, version, commit, distro, arch, repo):
                 raise ValueError(f"Missing package file: {name}")
             return tar.extractfile(member).read()
 
-        if content("BUILD-INFO.json") != files["build-info.json"]:
-            raise ValueError("Internal build-info differs from audit record")
-        if content("LICENSE-INVENTORY.json") != files["license-inventory.json"]:
-            raise ValueError("Internal license inventory differs from audit record")
+        payload = {name: content(name) for name in entries}
+        if audit is not None:
+            if payload["BUILD-INFO.json"] != audit["build-info.json"]:
+                raise ValueError("Internal build-info differs from audit record")
+            if payload["LICENSE-INVENTORY.json"] != audit["license-inventory.json"]:
+                raise ValueError("Internal license inventory differs from audit record")
+        info = json.loads(content("BUILD-INFO.json"))
+        identity = {"version": version, "source_commit": commit,
+                    "ros_distribution": distro, "architecture": arch}
+        if any(info.get(key) != value for key, value in identity.items()):
+            raise ValueError(f"Candidate build identity mismatch: {root}")
+        if not re.fullmatch(r"(?:docker.io/library/)?ros@sha256:[0-9a-f]{64}", info.get("ros_image") or ""):
+            raise ValueError(f"Candidate ROS image mismatch: {root}")
         for name in ("LICENSE", "Cargo.lock"):
             if content(name) != (repo / name).read_bytes():
                 raise ValueError(f"Package {name} does not match main")
@@ -135,8 +152,9 @@ def verify_candidate(data, artifact, version, commit, distro, arch, repo):
             raise ValueError("Package executable architecture or mode mismatch")
         if digest(binary) != info.get("executable_sha256"):
             raise ValueError("Package executable digest mismatch")
-        verify_checksum(files["binary.sha256"], "anbai", binary)
-        inventory = json.loads(files["license-inventory.json"])
+        if audit is not None:
+            verify_checksum(audit["binary.sha256"], "anbai", binary)
+        inventory = json.loads(content("LICENSE-INVENTORY.json"))
         notices = inventory["notice_files"]
         if not notices or not inventory["cargo_dependencies"] or not inventory["generated_ros_interfaces"]:
             raise ValueError("Missing dependency licensing inventory")
@@ -149,8 +167,7 @@ def verify_candidate(data, artifact, version, commit, distro, arch, repo):
         for name, value in notices.items():
             if digest(content(name)) != value:
                 raise ValueError(f"Notice checksum mismatch: {name}")
-    return archive_name, files
-
+    return payload
 
 def prepare(repo, run_id):
     if git(repo, "branch", "--show-current") != "main" or git(repo, "status", "--porcelain"):

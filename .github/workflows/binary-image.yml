@@ -1,0 +1,118 @@
+name: Publish binary carrier images
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable GitHub Release tag (for example v0.3.0)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: anbai-binary-image-${{ inputs.tag }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/anbai
+  RELEASE_TAG: ${{ inputs.tag }}
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - name: Require a published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and (.isDraft | not) and (.isPrerelease | not)'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Verify release source identity
+        id: verify
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$RELEASE_TAG" = "v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  publish-architecture:
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {distro: jazzy, arch: amd64, runner: ubuntu-26.04}
+          - {distro: jazzy, arch: arm64, runner: ubuntu-26.04-arm}
+          - {distro: lyrical, arch: amd64, runner: ubuntu-26.04}
+          - {distro: lyrical, arch: arm64, runner: ubuntu-26.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          persist-credentials: false
+      - name: Download and verify the published archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          out="$RUNNER_TEMP/anbai-release"
+          mkdir "$out"
+          archive="anbai-$VERSION-ros-$DISTRO-linux-$ARCH.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$out" --pattern "$archive" --pattern SHA256SUMS
+          bash packaging/build-image.sh "$out/$archive" "$out/SHA256SUMS" "$VERSION" "$(git rev-parse HEAD)" "$DISTRO" "$ARCH" anbai-carrier:local
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push the exact tested carrier
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          tag="$IMAGE:$RELEASE_TAG-$DISTRO-$ARCH"
+          tested_id=$(docker image inspect --format '{{.Id}}' anbai-carrier:local)
+          docker tag anbai-carrier:local "$tag"
+          bash .github/actions/build-demo/push-image.sh "$tag" "$IMAGE" "$ARCH" "$tested_id" "$RUNNER_TEMP/$DISTRO-$ARCH.digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: carrier-digest-${{ matrix.distro }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.distro }}-${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: [release, publish-architecture]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: carrier-digest-*
+          path: ${{ runner.temp }}/carrier-digests
+          merge-multiple: true
+      - name: Publish and verify multi-platform release tags
+        run: bash packaging/publish-images.sh "$IMAGE" "$RELEASE_TAG" "$RUNNER_TEMP/carrier-digests"

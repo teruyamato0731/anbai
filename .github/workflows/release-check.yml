@@ -37,6 +37,15 @@ jobs:
         run: bash packaging/build.sh "$DISTRO" "$ROS_IMAGE" "$RUNNER_TEMP/anbai-release"
       - name: Verify extracted release binary and ROS fixtures
         run: bash packaging/verify.sh "$RUNNER_TEMP/anbai-release"
+      - name: Test the binary carrier and downstream ROS image
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          out="$RUNNER_TEMP/anbai-release"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          archive="anbai-$version-ros-$DISTRO-linux-$ARCH.tar.gz"
+          bash packaging/build-image.sh "$out/$archive" "$out/archive.sha256" "$version" "$GITHUB_SHA" "$DISTRO" "$ARCH" anbai-carrier:local
       - name: Preserve verified candidate and audit information
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
