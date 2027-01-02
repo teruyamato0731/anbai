@@ -95,8 +95,8 @@ candidate, followed by native effective resolution and attribution for the
 target. The existing source identity/byte and live rechecks, atomic replacement,
 and confirmation apply. Shared definitions, other nodes' effective values,
 and live ROS parameters remain unchanged. The external editor shortcut
-remains disabled for wildcard files. The CLI Apply/Save/Preview exact-only
-subset is unchanged.
+remains disabled for wildcard files. CLI Apply and Save use the same effective
+write plans; CLI Preview remains exact-selector only.
 
 ### Explicit shared selector Save
 
@@ -109,6 +109,7 @@ of all winning exact and shared definitions from the selected live node.
 It operates on all effective file parameters regardless of search/filter.
 No selectors or parameter keys are added. An invalid, missing, or
 unverifiable parameter rejects the entire plan rather than writing a subset.
+Single-parameter Shared Save is also available through [explicit shared CLI Save](cli.md#explicit-shared-save).
 
 All TUI Save confirmations use the same compact before → after change list.
 Ordinary Save identifies the file and selected node; differing shared

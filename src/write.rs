@@ -1,4 +1,4 @@
-//! Shared write execution and typed TUI preview plans. No terminal I/O.
+//! Shared write execution and typed CLI/TUI preview plans. No terminal I/O.
 use crate::{
     DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names,
     files, fqn, local_ros, preview, read_live, render, save,
@@ -204,13 +204,32 @@ impl Plan {
         scope: Scope,
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        Self::prepare_impl(path, target, direction, scope, Some(expected_effective))
+    }
+
+    pub(super) fn prepare_cli(
+        path: &Path,
+        target: &str,
+        direction: Direction,
+        scope: Scope,
+    ) -> Result<Self> {
+        Self::prepare_impl(path, target, direction, scope, None).map(|(plan, _)| plan)
+    }
+
+    fn prepare_impl(
+        path: &Path,
+        target: &str,
+        direction: Direction,
+        scope: Scope,
+        expected_effective: Option<bool>,
+    ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
         let shared_selector = match (&scope, direction) {
             (Scope::SharedParameter { selector, .. }, Direction::SaveShared)
-                if expected_effective =>
+                if expected_effective != Some(false) =>
             {
                 Some(selector.as_str())
             }
-            (Scope::SharedAll, Direction::SaveShared) if expected_effective => None,
+            (Scope::SharedAll, Direction::SaveShared) if expected_effective == Some(true) => None,
             (Scope::SharedParameter { .. } | Scope::SharedAll, _) | (_, Direction::SaveShared) => {
                 return Err("shared Save requires explicit shared scope".into());
             }
@@ -225,8 +244,16 @@ impl Plan {
             Source::Save(s) => s.text(),
         };
         let (values, effective, origins) = preview::read_tui_text(text, target)?;
-        if effective != expected_effective {
+        if expected_effective.is_some_and(|expected| effective != expected) {
             return Err(ModeChanged.into());
+        }
+        if shared_selector.is_some() && !effective {
+            return Err("shared Save requires a wildcard YAML source".into());
+        }
+        if let Scope::SharedParameter { name, selector } = &scope {
+            if origins.get(name) != Some(selector) {
+                return Err("selected parameter does not have the requested winning shared origin; file not saved".into());
+            }
         }
         let file = values
             .into_iter()
@@ -241,10 +268,15 @@ impl Plan {
         )?;
         let (names, values) = read_live(&mut executor, &node, target, &graph)?;
         let live: Parameters = names.into_iter().zip(values).collect();
-        let mut rows = compare::comparison_rows(&file, &live)?;
-        for row in &mut rows {
-            row.origin = origins.get(&row.name).cloned();
-        }
+        let rows = if expected_effective.is_some() {
+            let mut rows = compare::comparison_rows(&file, &live)?;
+            for row in &mut rows {
+                row.origin = origins.get(&row.name).cloned();
+            }
+            rows
+        } else {
+            Vec::new()
+        };
         // Restrict plan, live recheck and apply readback to the exact scope.
         // Save still validates the entire candidate YAML typed map and source bytes.
         let mut file = scope.file_parameters(file)?;
@@ -325,7 +357,8 @@ impl Plan {
                 (changes, Some(candidate), &file)
             }
         };
-        let description = if direction != Direction::Apply {
+        // Keep CLI dry-run output and confirmation semantics unchanged.
+        let description = if expected_effective.is_some() && direction != Direction::Apply {
             compact_save_review(
                 path,
                 target,
@@ -342,6 +375,61 @@ impl Plan {
                         &mut description,
                         "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
                     )?;
+                } else if let Some(impact) = &shared_impact {
+                    if scope == Scope::SharedAll {
+                        writeln!(
+                            &mut description,
+                            "Warning: Save exact and shared definitions from live node {target}\n\
+                             Scope: all winning definitions for the selected node\n\
+                             No live ROS writes. Future matching nodes may also be affected."
+                        )?;
+                    } else {
+                        writeln!(
+                            &mut description,
+                            "Warning: Save shared definition from live node {target}\nShared selector: {}\nNo live ROS writes. Future matching nodes may also be affected.",
+                            shared_selector.ok_or("missing shared selector")?
+                        )?;
+                    }
+                    for group in &impact.impacts {
+                        if scope == Scope::SharedAll {
+                            writeln!(
+                                &mut description,
+                                "{} selector: {}",
+                                if group.selector == target {
+                                    "Exact"
+                                } else {
+                                    "Shared"
+                                },
+                                group.selector
+                            )?;
+                            writeln!(
+                                &mut description,
+                                "Parameters: {}",
+                                group.parameters.join(", ")
+                            )?;
+                        }
+                        writeln!(
+                            &mut description,
+                            "Visible nodes whose YAML value changes ({}):",
+                            group.affected.len()
+                        )?;
+                        for name in &group.affected {
+                            writeln!(&mut description, "  {name}")?;
+                        }
+                        writeln!(
+                            &mut description,
+                            "Matching but overridden ({}):",
+                            group.overridden.len()
+                        )?;
+                        for name in &group.overridden {
+                            writeln!(&mut description, "  {name}")?;
+                        }
+                        writeln!(
+                            &mut description,
+                            "Visible nodes not matched: {}\n",
+                            group.unmatched
+                        )?;
+                    }
                 } else {
                     writeln!(
                         &mut description,
@@ -388,13 +476,20 @@ impl Plan {
                     .ok_or("missing original parameter")?;
                 let (kind, before) = render(current)?;
                 let (_, after) = render(&change.value)?;
+                if scope == Scope::SharedAll {
+                    writeln!(
+                        &mut description,
+                        "Defined by: {}",
+                        origins.get(&change.name).ok_or("missing reviewed origin")?
+                    )?;
+                }
                 writeln!(
                     &mut description,
                     "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
                     change.name
                 )?;
                 // Keep the whole plan inspectable within the TUI scroll range.
-                if description.len() > 32 * 1024 {
+                if expected_effective.is_some() && description.len() > 32 * 1024 {
                     return Err(if scope == Scope::SharedAll {
                         "TUI preview too large; save individual parameters"
                     } else {
@@ -406,7 +501,7 @@ impl Plan {
             writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
             description
         };
-        if description.len() > 32 * 1024 {
+        if expected_effective.is_some() && description.len() > 32 * 1024 {
             return Err(if scope == Scope::SharedAll {
                 "TUI preview too large; save individual parameters"
             } else {
@@ -447,6 +542,19 @@ impl Plan {
     }
     pub(super) fn description(&self) -> &str {
         &self.description
+    }
+
+    pub(super) fn array_resize(&self) -> bool {
+        self.direction != Direction::Apply && save::has_resize(&self.file, &self.changes)
+    }
+
+    pub(super) fn write_cli_values(&self, out: impl std::io::Write) -> Result<()> {
+        let original = if self.direction == Direction::Apply {
+            &self.live
+        } else {
+            &self.file
+        };
+        apply::write_plan(&self.changes, original, out)
     }
 
     // Consume the exact reviewed plan; never re-plan or retry after confirmation.
