@@ -110,6 +110,23 @@ class Screen:
     def text(self):
         return "\n".join("".join(row) for row in self.cells)
 
+    def active_text(self):
+        # A modal paints over the previous view. Assertions about the plan
+        # should inspect the dialog itself, not passive background values.
+        lines = self.text().splitlines()
+        for top, line in enumerate(lines):
+            for title in ("╭─CONFIRM", "╭─No changes"):
+                left = line.find(title)
+                if left < 0:
+                    continue
+                right = line.find("╮", left)
+                if right < 0:
+                    continue
+                for bottom in range(top + 1, len(lines)):
+                    if lines[bottom][left] == "╰" and lines[bottom][right] == "╯":
+                        return "\n".join(row[left:right + 1] for row in lines[top:bottom + 1])
+        return self.text()
+
 
 class Terminal:
     def __init__(self, path, target, effective=False):
@@ -134,7 +151,7 @@ class Terminal:
             self.screen.resize(cols, rows)
 
     def contains(self, tokens):
-        screen = " ".join(self.screen.text().split()).encode()
+        screen = " ".join(self.screen.active_text().split()).encode()
         return bool(self.transcript) and all(
             token in self.transcript if token.startswith(b"\x1b") else token in screen
             for token in tokens
@@ -227,6 +244,8 @@ def test(directory):
         # Enter queued before the preview is displayed cannot confirm it.
         term.press(b"a\r")
         term.wait(b"CONFIRM", b"Apply:", b"2 parameter(s)", b"gain", b"label")
+        assert "Differences only" in term.screen.text(), term.screen.text()
+        assert "Differences only" not in term.screen.active_text(), term.screen.active_text()
         assert cli("fetch", TARGET) == before
         # The preview is readable in a low VS Code terminal; true tiny
         # viewports still disable confirmation.
@@ -360,7 +379,7 @@ def test(directory):
         term.wait(b"Parameter details", b"gain", b"a: apply this", b"s: save this")
         term.press(b"a\r")
         term.wait(b"CONFIRM", b"Apply:", b"1 parameter(s)", b'Scope: parameter "gain" only')
-        assert b'"label"' not in term.screen.text().encode()
+        assert b'"label"' not in term.screen.active_text().encode()
         assert cli("fetch", TARGET) == live and path.read_bytes() == scoped
         term.press(b"y")
         term.wait(b"applied 1 parameter(s)", b"verified 1 file parameter(s)")
@@ -375,7 +394,7 @@ def test(directory):
         term.wait(b"Parameter details", b"label", b"a: apply this", b"s: save this")
         term.prepare("save")
         term.wait(b"1 parameter(s)", 'label: "pending" → "other"'.encode())
-        assert "gain:" not in term.screen.text()
+        assert "gain:" not in term.screen.active_text()
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"a: apply", b"s: save")
@@ -538,8 +557,8 @@ def test_wildcard_save(directory):
         term.wait(b"CONFIRM Save: Effective YAML <- Live ROS",
                   b"Node: /apply_test/target",
                   b"YAML only; no live ROS writes.", *extra)
-        assert "Affected" not in term.screen.text()
-        assert "Defined by:" not in term.screen.text()
+        assert "Affected" not in term.screen.active_text()
+        assert "Defined by:" not in term.screen.active_text()
 
     def change_gain(gain):
         external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: {gain}.0\n")
@@ -574,7 +593,7 @@ def test_wildcard_save(directory):
         refresh(term)
         preview(term, b"Live ROS (2)", "gain: 4.0 → 1.0".encode(),
                 'label: "shared" → "old"'.encode())
-        screen = term.screen.text()
+        screen = term.screen.active_text()
         assert "[shared]" not in screen and "[exact]" not in screen
         assert "Skipped shared parameters" not in screen
         assert screen.count("/apply_test/target") == 1
@@ -624,7 +643,7 @@ def test_wildcard_save(directory):
         term.wait(b"Details (node only)", b"s: save this",
                   b"Defined by: /apply_test/target")
         preview(term, b"Live ROS (1)", "gain: 2.0 → 3.0".encode())
-        screen = term.screen.text()
+        screen = term.screen.active_text()
         assert "label:" not in screen
         assert "[shared]" not in screen and "[exact]" not in screen
         assert screen.count("/apply_test/target") == 1
@@ -691,12 +710,15 @@ def test_shared_save(directory):
         term.resize(110, 26)
         term.wait(b"Enter/y: confirm write")
         term.press(b"\x1b")
-        term.wait(b"Node only", b"a: apply")
+        term.wait(b"Details (node only)", b"s: save shared", b"Defined by: /apply_test/*")
         assert path.read_bytes() == source
-        preview(term)
+        term.press(b"s")
+        term.wait(b"CONFIRM Shared Save", b"confirm write")
         term.press(b"n")
-        term.wait(b"Node only", b"a: apply")
+        term.wait(b"Details (node only)", b"s: save shared")
         assert path.read_bytes() == source and cli("fetch", TARGET) == target_before
+        term.press(b"\x1b")
+        term.wait(b"Node only", b"a: apply")
 
         # A changed winning origin prevents shared preparation, keeps
         # the parameter details open, and allows a fresh Apply preview.
@@ -711,6 +733,8 @@ def test_shared_save(directory):
         term.press(b"a")
         term.wait(b"CONFIRM Apply", b'Scope: parameter "gain" only', b"8.0")
         term.press(b"n")
+        term.wait(b"Details (node only)", b"gain")
+        term.press(b"\x1b")
         term.wait(b"Node only", b"a: apply")
         assert path.read_bytes() == changed_origin and cli("fetch", TARGET) == target_before
         path.write_bytes(source)
@@ -834,9 +858,9 @@ def test_shared_bulk_save(directory):
                   "gain: 4.0 →".encode(), "untouched: 7 → 42".encode(),
                   b"Overridden (1): /apply_test/sibling",
                   b"Enter/y: confirm write")
-        assert "Defined by:" not in term.screen.text()
-        assert "Overridden (0)" not in term.screen.text()
-        assert "[exact]" not in term.screen.text()
+        assert "Defined by:" not in term.screen.active_text()
+        assert "Overridden (0)" not in term.screen.active_text()
+        assert "[exact]" not in term.screen.active_text()
 
     with Terminal(path, TARGET, effective=True) as term:
         term.wait(b"S: save all")

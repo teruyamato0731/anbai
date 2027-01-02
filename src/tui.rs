@@ -577,11 +577,33 @@ impl App {
         self.busy = None;
         match result {
             Ok((plan, rows)) => {
-                self.pending_detail = None;
+                // The prepared snapshot can reorder or remove rows. Restore a
+                // detail by name, never by an index into the previous snapshot.
+                let detail = match self.pending_detail.take() {
+                    Some(ReadOnlyPanel::Detail {
+                        row,
+                        scroll,
+                        prefer_columns,
+                    }) => self
+                        .rows
+                        .get(row)
+                        .map(|entry| (entry.name.clone(), scroll, prefer_columns)),
+                    _ => None,
+                };
                 self.finish_refresh(Ok(rows));
                 if plan.count() == 0 && plan.skipped_shared() == 0 {
                     self.notice = Some("No changes; no write".into());
                 } else {
+                    self.panel = detail.and_then(|(name, scroll, prefer_columns)| {
+                        self.rows
+                            .iter()
+                            .position(|row| row.name == name)
+                            .map(|row| ReadOnlyPanel::Detail {
+                                row,
+                                scroll,
+                                prefer_columns,
+                            })
+                    });
                     self.preview = Some(Preview {
                         plan,
                         scroll: PanelScroll::default(),
@@ -1257,21 +1279,8 @@ impl App {
             frame.render_widget(Paragraph::new(hint), footer);
             return;
         }
-        if let Some(preview) = &mut self.preview {
-            render_plan(
-                frame,
-                preview.plan.direction(),
-                preview.plan.count(),
-                preview.plan.effective(),
-                preview.plan.description(),
-                &mut preview.scroll,
-            );
-            self.can_confirm = preview.plan.count() != 0
-                && (preview.plan.direction() != Direction::SaveShared
-                    || preview.scroll.offset == preview.scroll.max);
-            return;
-        }
-        if let Some(panel) = &mut self.panel {
+
+        if let Some(panel) = self.panel.as_mut().or(self.pending_detail.as_mut()) {
             match panel {
                 ReadOnlyPanel::Help(scroll) => render_help(frame, scroll, self.effective),
                 ReadOnlyPanel::Detail {
@@ -1288,9 +1297,44 @@ impl App {
                     self.must_refresh,
                 ),
             }
-            return;
+            if let Some(Job::Prepare(direction)) = self.busy {
+                let footer = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+                frame.render_widget(Clear, footer);
+                frame.render_widget(
+                    Paragraph::new(format!("Preparing {}... | q: quit", direction.label()))
+                        .style(Style::default().fg(Color::Yellow)),
+                    footer,
+                );
+            }
+        } else {
+            self.render_comparison(frame, target, path, area, None);
         }
-        self.render_comparison(frame, target, path, area, None);
+        self.render_preview(frame);
+    }
+
+    fn render_preview(&mut self, frame: &mut Frame) {
+        if let Some(preview) = &mut self.preview {
+            let screen = frame.area();
+            let area = confirmation_area(screen, preview.plan.description());
+            // The dialog is the only active surface; retain but dim the
+            // comparison or detail behind it. Clear only the dialog cells.
+            frame
+                .buffer_mut()
+                .set_style(screen, Style::default().add_modifier(Modifier::DIM));
+            frame.render_widget(Clear, area);
+            render_plan(
+                frame,
+                area,
+                preview.plan.direction(),
+                preview.plan.count(),
+                preview.plan.effective(),
+                preview.plan.description(),
+                &mut preview.scroll,
+            );
+            self.can_confirm = preview.plan.count() != 0
+                && (preview.plan.direction() != Direction::SaveShared
+                    || preview.scroll.offset == preview.scroll.max);
+        }
     }
 }
 
@@ -1684,17 +1728,41 @@ fn render_read_only_footer(
     frame.render_widget(Paragraph::new(position).right_aligned(), indicator);
 }
 
+fn confirmation_area(screen: Rect, description: &str) -> Rect {
+    // A compact terminal needs every cell; the previous full-screen review
+    // remains available at small viewport sizes.
+    if screen.width < 80 || screen.height < 14 {
+        return screen;
+    }
+    let width = (screen.width.saturating_mul(4) / 5)
+        .max(88)
+        .min(screen.width - 4)
+        .min(120);
+    let lines = Paragraph::new(preview_text(description))
+        .wrap(Wrap { trim: false })
+        .line_count(width - 2);
+    let height = u16::try_from(lines.saturating_add(3))
+        .unwrap_or(u16::MAX)
+        .max(8)
+        .min(screen.height - 2);
+    Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    )
+}
+
 fn render_plan(
     frame: &mut Frame,
+    area: Rect,
     direction: Direction,
     count: usize,
     effective: bool,
     description: &str,
     scroll: &mut PanelScroll,
 ) {
-    let area = frame.area();
-    let bordered = area.width >= 48 && area.height >= 10;
-    let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let bordered = area.width >= 48 && area.height >= 8;
     let heading = if count == 0 {
         Line::raw("No changes; shared parameters skipped")
     } else if effective {
@@ -1718,15 +1786,20 @@ fn render_plan(
     } else {
         direction_heading(direction, area.width < 64, count)
     };
-    let body = if bordered {
-        Block::bordered()
+    let [body, footer] = if bordered {
+        let inner = Block::bordered()
             .border_type(BorderType::Rounded)
-            .inner(panel)
+            .inner(area);
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner)
     } else {
-        let [title, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(panel);
+        let [title, body, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(2),
+            Constraint::Length(1),
+        ])
+        .areas(area);
         frame.render_widget(Paragraph::new(heading.clone()), title);
-        body
+        [body, footer]
     };
 
     // Measure with the same wrapping algorithm used for rendering. The
@@ -1743,7 +1816,7 @@ fn render_plan(
         if total > usize::from(body.height) {
             block = block.title_bottom(bottom_position(format!("{first}-{last} of {total}")));
         }
-        frame.render_widget(block, panel);
+        frame.render_widget(block.border_style(direction_style(direction)), area);
     }
     frame.render_widget(message.scroll((scroll.offset, 0)), body);
 
@@ -2262,8 +2335,8 @@ impl Workspace {
         app.parameter_rows = Rect::default();
         if area.width < MIN_WIDTH
             || area.height < MIN_HEIGHT
-            || app.preview.is_some()
             || app.panel.is_some()
+            || app.pending_detail.is_some()
             || matches!(app.busy, Some(Job::Execute | Job::RefreshAfterWrite))
         {
             app.render(frame, &self.target, self.path());
@@ -2307,6 +2380,7 @@ impl Workspace {
                 self.render_navigation_footer(frame, footer);
             }
         }
+        app.render_preview(frame);
     }
 
     fn render_navigation_footer(&self, frame: &mut Frame, footer: Rect) {
@@ -2609,6 +2683,8 @@ pub(super) fn run(files: &[&str], target: Option<&str>) -> Result<()> {
                             Action::Execute => {
                                 if let Some(preview) = app.preview.take() {
                                     app.can_confirm = false;
+                                    // A write refresh may change every row.
+                                    app.panel = None;
                                     start_work(
                                         &mut app,
                                         &mut pending,
@@ -3658,6 +3734,49 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_dialog_preserves_background_and_uses_available_space() {
+        let screen = Rect::new(0, 0, 110, 26);
+        let description = "File: robot.yaml\nNode: /robot/controller\ngain: 1.0 → 2.0";
+        let area = confirmation_area(screen, description);
+        assert!(area.x > 0 && area.y > 0);
+        assert!(area.right() < screen.right() && area.bottom() < screen.bottom());
+        assert!(area.width >= 80 && area.height >= 8);
+        let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+        let mut scroll = PanelScroll::default();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(Paragraph::new("Background comparison"), screen);
+                frame
+                    .buffer_mut()
+                    .set_style(screen, Style::default().add_modifier(Modifier::DIM));
+                frame.render_widget(Clear, area);
+                render_plan(
+                    frame,
+                    area,
+                    Direction::Save,
+                    1,
+                    false,
+                    description,
+                    &mut scroll,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), "B");
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(area.x, area.y)].symbol(), "╭");
+        assert_eq!(buffer[(area.x, area.y)].fg, FILE_COLOR);
+        assert!(!buffer[(area.x, area.y)].modifier.contains(Modifier::DIM));
+        assert_eq!(scroll.max, 0);
+        let long = "Review all shared definitions\n".repeat(200);
+        let large = confirmation_area(screen, &long);
+        assert!(large.height > area.height && large.height < screen.height);
+        for small in [Rect::new(0, 0, 40, 5), Rect::new(0, 0, 60, 8)] {
+            assert_eq!(confirmation_area(small, &long), small);
+        }
+    }
+
+    #[test]
     fn preview_scroll_is_bounded_by_wrapped_content_and_viewport() {
         let description = (0..20)
             .map(|index| format!("line {index}: {}", "日本語 test ".repeat(8)))
@@ -3666,7 +3785,10 @@ mod tests {
         let draw = |scroll: &mut PanelScroll, width, height| {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
-                .draw(|frame| render_plan(frame, Direction::Save, 2, false, &description, scroll))
+                .draw(|frame| {
+                    let area = frame.area();
+                    render_plan(frame, area, Direction::Save, 2, false, &description, scroll);
+                })
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let screen = (0..height)

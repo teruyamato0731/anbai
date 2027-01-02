@@ -181,7 +181,9 @@ synchronization.
 - In the parameters panel, press `a` to prepare Apply (File YAML → Live ROS) or `s` to prepare Save
   (File YAML ← Live ROS). The worker reads a fresh typed plan of **all** file
   parameters, not just filtered or selected rows, and displays the direction,
-  exact target and before/after values; scroll with j/k or arrows.
+  exact target and before/after values in a centered confirmation dialog,
+  leaving the comparison visible behind it. Scroll with j/k or arrows.
+  Very narrow or short terminals use the full screen for the review.
 - From the parameter detail screen (Enter), press `a` / `s` on a different
   same-type parameter to prepare an explicit **single-parameter** plan. The
   confirmation names that parameter as its scope. Other parameters, including
@@ -189,8 +191,9 @@ synchronization.
   or live recheck. Missing or mismatched selected values are rejected on fresh
   preflight. Save still checks the whole YAML document, including unchanged
   values and source identity; Apply rechecks source identity and verifies only
-  the requested value after the atomic call. Cancel or complete the preview to
-  return to the comparison list. The Find query is never the write scope.
+  the requested value after the atomic call. Cancelling the dialog returns to
+  the same parameter detail; a confirmed write returns to the refreshed
+  comparison list. The Find query is never the write scope.
 - Only a deliberate `Enter` or `y` key on the rendered confirmation screen
   confirms; `n` or Escape cancels. Keys queued during preparation and repeat
   events do not confirm. An invalid or empty plan cannot write.
