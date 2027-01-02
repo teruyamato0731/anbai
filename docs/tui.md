@@ -43,7 +43,7 @@ separate target. Optional `--node` selects the initial node in the first file.
 Selecting a file reads its exact YAML node names, not the live graph. Changing the pair
 discards the previous snapshot and reads the new target without writing.
 
-## Wildcard selectors (Apply only)
+## Wildcard selectors (Node only)
 
 Use the ordinary TUI command with a concrete node name, even if that node
 does not have an exact selector in the file:
@@ -54,7 +54,7 @@ anbai tui --file robot.yaml --file shared.yaml --node /robot/controller
 ```
 
 When the file includes ROS wildcard selectors, the TUI automatically shows
-**Effective YAML** and marks the comparison **Apply only**. It uses the same
+**Effective YAML** and marks the comparison **Node only**. It uses the same
 rclcpp resolution as the CLI [compare](cli.md#compare-yaml-with-a-live-node)
 command, including declaration order and later overrides.
 Parameter details show **Defined by** with the last contributing selector,
@@ -76,9 +76,25 @@ different parameter. Confirm the named live target and scope; the query does
 not narrow the all-parameter scope. Apply uses the same typed atomic request
 and source/live rechecks as exact-only files. A changed file mode or unknown
 source attribution rejects the plan. The YAML is never changed and no request
-is sent to other nodes. Save and editor shortcuts remain disabled for the
-entire wildcard file, including exact-selector parameters, to avoid ambiguous
-source edits. The CLI Apply/Save/Preview exact-only subset is unchanged.
+is sent to other nodes.
+
+Save (`s`) updates only existing parameters whose winning declaration is the
+selected concrete node's exact selector, preserving unrelated source bytes.
+It never adds selectors or parameters, reorders declarations, or changes a
+shared value implicitly. An all-parameter TUI Save skips verified shared
+definitions and explicitly lists skipped differences; only winning exact
+definitions are updated. Unknown origins or invalid exact edits still refuse
+the plan. Select an exact-winning
+parameter in the detail view to save it individually. Use the editor outside
+anbai to explicitly restructure the YAML.
+
+The entire typed selector map and selector order are validated for the
+candidate, followed by native effective resolution and attribution for the
+target. The existing source identity/byte and live rechecks, atomic replacement,
+and confirmation apply. Shared definitions, other nodes' effective values,
+and live ROS parameters remain unchanged. The external editor shortcut
+remains disabled for wildcard files. Explicit shared-definition editing is
+not supported. The CLI Apply/Save/Preview exact-only subset is unchanged.
 
 ## Parameter comparison
 
@@ -142,7 +158,9 @@ synchronization.
   same-directory replacement. A changed live value in the plan scope refuses either direction.
 - One worker runs at a time. A confirmed write cannot be cancelled by quitting;
   wait for its reported result. After a successful write, the comparison is refreshed once automatically.
-  After an error or an unknown outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
+  A rejected read-only plan keeps the detail open and allows another action.
+  If the YAML mode changed, or a confirmed write failed or has an unknown
+  outcome, press `r` before preparing a new plan. An unknown outcome is not a cancellation and
   no automatic retry or rollback is attempted. Race windows and the lack of
   compare-and-set still apply. Use disposable fixtures first.
 

@@ -4,7 +4,7 @@ use crate::{
     Result,
     compare::{ComparisonRow, Field, Status},
     comparison_snapshot, preview,
-    write::{Direction, Plan, Scope},
+    write::{Direction, ModeChanged, Plan, Scope},
 };
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -302,8 +302,8 @@ fn shortcut_line(
         }
     }
     if effective {
-        items.retain(|(label, _)| !matches!(*label, "s: save" | "e: edit" | "e"));
-        items.insert(0, ("Apply only", Style::default().fg(Color::Yellow)));
+        items.retain(|(label, _)| !matches!(*label, "e: edit" | "e"));
+        items.insert(0, ("Node only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
     let mut used = 0;
@@ -386,6 +386,7 @@ struct App {
     busy: Option<Job>,
     preview: Option<Preview>,
     panel: Option<ReadOnlyPanel>,
+    pending_detail: Option<ReadOnlyPanel>,
     error: Option<String>,
     notice: Option<String>,
     must_refresh: bool,
@@ -408,6 +409,7 @@ impl App {
             busy: None,
             preview: None,
             panel: None,
+            pending_detail: None,
             error: None,
             notice: None,
             must_refresh: false,
@@ -556,12 +558,13 @@ impl App {
         }
     }
 
-    fn finish_prepare(&mut self, result: std::result::Result<(Plan, Vec<ComparisonRow>), String>) {
+    fn finish_prepare(&mut self, result: Prepared) {
         self.busy = None;
         match result {
             Ok((plan, rows)) => {
+                self.pending_detail = None;
                 self.finish_refresh(Ok(rows));
-                if plan.count() == 0 {
+                if plan.count() == 0 && plan.skipped_shared() == 0 {
                     self.notice = Some("No changes; no write".into());
                 } else {
                     self.preview = Some(Preview {
@@ -571,9 +574,13 @@ impl App {
                     self.can_confirm = false;
                 }
             }
-            Err(error) => {
+            Err((error, refresh_required)) => {
                 self.error = Some(format!("Plan rejected; no write: {error}"));
-                self.must_refresh = true;
+                self.must_refresh = refresh_required;
+                self.panel = self.pending_detail.take();
+                if let Some(panel) = &mut self.panel {
+                    *panel.scroll_mut() = PanelScroll::default();
+                }
             }
         }
     }
@@ -612,7 +619,9 @@ impl App {
             None => {}
         }
         if let Some(error) = &self.error {
-            let state = if self.has_snapshot {
+            let state = if self.has_snapshot && !self.must_refresh {
+                "Error"
+            } else if self.has_snapshot {
                 "Error (stale snapshot)"
             } else {
                 "Error (no snapshot)"
@@ -679,6 +688,15 @@ impl App {
             && key.kind == KeyEventKind::Press
             && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT);
         if let Some(panel) = &mut self.panel {
+            if self.error.is_some()
+                && matches!(panel, ReadOnlyPanel::Detail { .. })
+                && key.code == KeyCode::Char('r')
+                && key.kind == KeyEventKind::Press
+                && key.modifiers == KeyModifiers::NONE
+            {
+                self.panel = None;
+                return Action::Refresh;
+            }
             if key.code == KeyCode::Char('e')
                 && !self.effective
                 && key.kind == KeyEventKind::Press
@@ -691,12 +709,10 @@ impl App {
                 return Action::EditParameter(name);
             }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
-                && (!self.effective || key.code == KeyCode::Char('a'))
                 && key.kind == KeyEventKind::Press
                 && key.modifiers == KeyModifiers::NONE
                 && self.has_snapshot
                 && !self.must_refresh
-                && self.error.is_none()
                 && let ReadOnlyPanel::Detail { row, .. } = panel
                 && self.rows[*row].status == Status::Different
             {
@@ -706,7 +722,7 @@ impl App {
                     Direction::Save
                 };
                 let scope = Scope::Parameter(self.rows[*row].name.clone());
-                self.panel = None;
+                self.pending_detail = self.panel.take();
                 return Action::Prepare(direction, scope);
             }
             let close_key = key.kind == KeyEventKind::Press
@@ -717,6 +733,9 @@ impl App {
                     || (matches!(panel, ReadOnlyPanel::Help(_)) && help_key));
             if close_key {
                 self.panel = None;
+                if !self.must_refresh {
+                    self.error = None;
+                }
             } else {
                 match key.code {
                     KeyCode::Char('v')
@@ -749,7 +768,6 @@ impl App {
             && key.modifiers == KeyModifiers::NONE
             && self.has_snapshot
             && !self.must_refresh
-            && self.error.is_none()
         {
             if let Some(row) = self
                 .selection
@@ -775,10 +793,7 @@ impl App {
                 .select((count > 0).then_some(index.saturating_sub(1))),
             KeyCode::Char('d') if key.kind == KeyEventKind::Press => self.toggle_filter(),
             KeyCode::Char('/')
-                if key.kind == KeyEventKind::Press
-                    && self.has_snapshot
-                    && !self.must_refresh
-                    && self.error.is_none() =>
+                if key.kind == KeyEventKind::Press && self.has_snapshot && !self.must_refresh =>
             {
                 self.begin_search();
             }
@@ -786,8 +801,7 @@ impl App {
                 if (key.modifiers == KeyModifiers::NONE
                     || key.modifiers == KeyModifiers::SHIFT)
                     && self.has_snapshot
-                    && !self.must_refresh
-                    && self.error.is_none() =>
+                    && !self.must_refresh =>
             {
                 self.jump_match(key.code == KeyCode::Char('n'), false);
             }
@@ -802,13 +816,11 @@ impl App {
                 return Action::Edit;
             }
             KeyCode::Char('a') | KeyCode::Char('s')
-                if (!self.effective || key.code == KeyCode::Char('a'))
-                    && key.kind == KeyEventKind::Press
+                if key.kind == KeyEventKind::Press
                     && key.modifiers == KeyModifiers::NONE
                     && self.busy.is_none()
                     && self.has_snapshot
-                    && !self.must_refresh
-                    && self.error.is_none() =>
+                    && !self.must_refresh =>
             {
                 return Action::Prepare(
                     if key.code == KeyCode::Char('a') {
@@ -816,7 +828,11 @@ impl App {
                     } else {
                         Direction::Save
                     },
-                    Scope::All,
+                    if self.effective && key.code == KeyCode::Char('s') {
+                        Scope::ExactDefinitions
+                    } else {
+                        Scope::All
+                    },
                 );
             }
             _ => {}
@@ -841,7 +857,7 @@ impl App {
             frame.render_widget(
                 Paragraph::new(format!(
                     "{}{target} | {}",
-                    if self.effective { "Apply only | " } else { "" },
+                    if self.effective { "Node only | " } else { "" },
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
@@ -1006,7 +1022,7 @@ impl App {
                     format!(
                         "{}{}{filter} ({}) | {target} <-> {path:?}",
                         if self.show_target { "[3]─" } else { "" },
-                        if self.effective { "Apply only | " } else { "" },
+                        if self.effective { "Node only | " } else { "" },
                         entries.len()
                     ),
                     if self.parameter_focus {
@@ -1203,7 +1219,7 @@ impl App {
             return;
         }
         if let Some(preview) = &mut self.preview {
-            self.can_confirm = true;
+            self.can_confirm = preview.plan.count() != 0;
             render_plan(
                 frame,
                 preview.plan.direction(),
@@ -1227,6 +1243,8 @@ impl App {
                     *prefer_columns,
                     scroll,
                     self.effective,
+                    self.error.as_deref(),
+                    self.must_refresh,
                 ),
             }
             return;
@@ -1262,10 +1280,12 @@ Status symbols:\n\
 ↓  Live only";
 
 const HELP_EFFECTIVE: &str = "\
-Effective YAML: apply only\n\
+Effective YAML: node only\n\
 a        Apply all effective values to the selected node only.\n\
 a in details: apply this parameter only.\n\
-No YAML changes; Save and editor are disabled.\n\
+s        Save exact definitions only; skip shared parameters.\n\
+s in details: save this parameter only.\n\
+Editor disabled for wildcard files.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
 /        Find parameter names; n/N next/previous\n\
@@ -1401,6 +1421,8 @@ fn render_detail(
     prefer_columns: bool,
     scroll: &mut PanelScroll,
     effective: bool,
+    error: Option<&str>,
+    must_refresh: bool,
 ) {
     let area = frame.area();
     let name = detail_value(&row.name.escape_debug().to_string());
@@ -1408,13 +1430,13 @@ fn render_detail(
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
     let controls = if effective && row.status == Status::Different {
         if columns_available && prefer_columns {
-            "a: apply this | Esc: close | j/k: scroll | v: stack"
+            "a: apply this | s: save this | Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
-            "a: apply this | Esc: close | j/k: scroll | v: side by side"
-        } else if area.width >= 50 {
-            "a: apply this | Esc: close | j/k: scroll"
+            "a: apply this | s: save this | Esc: close | j/k: scroll | v: side by side"
+        } else if area.width >= 65 {
+            "a: apply this | s: save this | Esc: close | j/k: scroll"
         } else {
-            "a:apply this Esc:close"
+            "a/s:sync this Esc:close"
         }
     } else if effective {
         if columns_available && prefer_columns {
@@ -1449,13 +1471,38 @@ fn render_detail(
     } else {
         "e: edit YAML | Enter/Esc: close | j/k: scroll"
     };
-    if columns_available && prefer_columns {
+    if let Some(error) = error {
+        let mut text = detail_text(row, effective);
+        text.lines.insert(
+            0,
+            Line::styled(
+                error.escape_debug().to_string(),
+                Style::default().fg(Color::Red),
+            ),
+        );
+        let controls = if must_refresh {
+            "r: refresh | Esc: close | j/k: scroll"
+        } else {
+            controls
+        };
+        render_read_only_panel(
+            frame,
+            if effective {
+                "Details (node only)"
+            } else {
+                "Parameter details"
+            },
+            text,
+            controls,
+            scroll,
+        );
+    } else if columns_available && prefer_columns {
         render_detail_columns(frame, row, name, controls, scroll, effective);
     } else {
         render_read_only_panel(
             frame,
             if effective {
-                "Details (apply only)"
+                "Details (node only)"
             } else {
                 "Parameter details"
             },
@@ -1485,7 +1532,7 @@ fn render_detail_columns(
     let (marker, style) = status_marker(row.status);
     frame.render_widget(
         Paragraph::new(if effective {
-            "Details (apply only)"
+            "Details (node only)"
         } else {
             "Parameter details"
         })
@@ -1607,16 +1654,22 @@ fn render_plan(
     let area = frame.area();
     let bordered = area.width >= 48 && area.height >= 10;
     let [panel, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    let heading = if effective {
+    let heading = if count == 0 {
+        Line::raw("No changes; shared parameters skipped")
+    } else if effective {
         let (file, live) = if area.width < 64 {
             ("Eff.", "Live")
         } else {
             ("Effective YAML", "Live ROS")
         };
+        let (action, arrow) = match direction {
+            Direction::Apply => ("CONFIRM Apply: ", " -> "),
+            Direction::Save => ("CONFIRM Save: ", " <- "),
+        };
         Line::from(vec![
-            Span::styled("CONFIRM Apply: ", direction_style(direction)),
+            Span::styled(action, direction_style(direction)),
             Span::styled(file, Style::default().fg(FILE_COLOR)),
-            Span::raw(" -> "),
+            Span::raw(arrow),
             Span::styled(live, Style::default().fg(LIVE_COLOR)),
             Span::raw(format!(" ({count})")),
         ])
@@ -1652,7 +1705,9 @@ fn render_plan(
     }
     frame.render_widget(message.scroll((scroll.offset, 0)), body);
 
-    if !bordered && total > usize::from(body.height) {
+    if count == 0 {
+        frame.render_widget(Paragraph::new("Esc/n: close | j/k: scroll"), footer);
+    } else if !bordered && total > usize::from(body.height) {
         let position = format!("{last}/{total}");
         let [controls, indicator] = Layout::horizontal([
             Constraint::Min(1),
@@ -1669,7 +1724,7 @@ fn render_plan(
     }
 }
 
-type Prepared = std::result::Result<(Plan, Vec<ComparisonRow>), String>;
+type Prepared = std::result::Result<(Plan, Vec<ComparisonRow>), (String, bool)>;
 
 enum Output {
     Refreshed(std::result::Result<(Vec<ComparisonRow>, bool), String>),
@@ -1681,7 +1736,7 @@ impl Output {
     fn failure(job: Job, error: String) -> Self {
         match job {
             Job::Refresh | Job::RefreshAfterWrite => Self::Refreshed(Err(error)),
-            Job::Prepare(_) => Self::Prepared(Err(error)),
+            Job::Prepare(_) => Self::Prepared(Err((error, false))),
             Job::Execute => Self::Executed(Err(error)),
         }
     }
@@ -1719,10 +1774,6 @@ fn start_work(
     if pending.is_some() {
         return;
     }
-    if app.effective && job == Job::Prepare(Direction::Save) {
-        app.notice = Some("Save is disabled for Effective YAML".into());
-        return;
-    }
     if job == Job::Execute
         && plan
             .as_ref()
@@ -1754,7 +1805,7 @@ fn start_work(
                 ),
                 Job::Prepare(direction) => Output::Prepared(
                     Plan::prepare(&path, &target, direction, scope, expected_effective)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| (e.to_string(), e.downcast_ref::<ModeChanged>().is_some())),
                 ),
                 Job::Execute => Output::Executed(
                     plan.ok_or_else(|| "missing confirmed plan".to_owned())
@@ -2644,7 +2695,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_snapshot_allows_only_apply_shortcuts() {
+    fn effective_snapshot_allows_sync_but_not_editor() {
         let mut app = App::new();
         finish(
             &mut app,
@@ -2653,29 +2704,28 @@ mod tests {
         let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         for (width, height) in [(110, 24), (32, 8)] {
             let screen = display(&mut app, width, height);
-            assert!(screen.contains("Apply only"), "{screen}");
+            assert!(screen.contains("Node only"), "{screen}");
             assert!(
-                screen.contains("a: apply") && !screen.contains("s: save"),
+                screen.contains("a: apply") && screen.contains("s: save"),
                 "{screen}"
             );
             assert!(!screen.contains("e: edit"), "{screen}");
         }
-        for key in ['s', 'e'] {
-            assert!(app.handle(press(key)) == Action::None);
-        }
+        assert!(app.handle(press('e')) == Action::None);
         assert!(app.handle(press('a')) == Action::Prepare(Direction::Apply, Scope::All));
+        assert!(
+            app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::ExactDefinitions)
+        );
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
-        for key in ['s', 'e'] {
-            assert!(app.handle(press(key)) == Action::None);
-        }
+        assert!(app.handle(press('e')) == Action::None);
         let details = display(&mut app, 110, 24);
         assert!(
-            details.contains("Details (apply only)") && details.contains("Effective YAML"),
+            details.contains("Details (node only)") && details.contains("Effective YAML"),
             "{details}"
         );
         assert!(
             details.contains("apply this")
-                && !details.contains("save this")
+                && details.contains("save this")
                 && !details.contains("e: edit"),
             "{details}"
         );
@@ -2685,20 +2735,12 @@ mod tests {
         );
         app.handle(press('?'));
         let help = display(&mut app, 110, 24);
-        assert!(help.contains("Effective YAML: apply only"), "{help}");
+        assert!(help.contains("Effective YAML: node only"), "{help}");
         assert!(!help.contains("Apply: File"), "{help}");
         app.handle(press('?'));
-        let mut worker = None;
-        start_work(
-            &mut app,
-            &mut worker,
-            Job::Prepare(Direction::Save),
-            Path::new("unused"),
-            "/node",
-            None,
-            Scope::All,
+        assert!(
+            app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::ExactDefinitions)
         );
-        assert!(worker.is_none());
         finish(
             &mut app,
             Output::Refreshed(Ok((vec![entry("gain", Status::Different)], false))),
@@ -3280,6 +3322,30 @@ mod tests {
         let displayed = line_text(&detail_value(&large));
         assert!(displayed.ends_with(" … [truncated]"));
         assert!(displayed.len() < large.len());
+    }
+
+    #[test]
+    fn rejected_detail_plan_stays_open_and_allows_retry() {
+        let mut app = App::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.finish_refresh(Ok(vec![entry("gain", Status::Different)]));
+        app.handle(key(KeyCode::Enter));
+        assert!(
+            app.handle(key(KeyCode::Char('s')))
+                == Action::Prepare(Direction::Save, Scope::Parameter("gain".into()))
+        );
+        app.finish_prepare(Err(("unsupported edit".into(), false)));
+        assert!(display(&mut app, 110, 24).contains("Plan rejected; no write: unsupported edit"));
+        assert!(app.panel.is_some());
+        assert!(!app.must_refresh);
+        assert!(
+            app.handle(key(KeyCode::Char('a')))
+                == Action::Prepare(Direction::Apply, Scope::Parameter("gain".into()))
+        );
+        app.finish_prepare(Err(("mode changed".into(), true)));
+        assert!(app.handle(key(KeyCode::Char('a'))) == Action::None);
+        assert!(app.handle(key(KeyCode::Char('r'))) == Action::Refresh);
+        assert!(app.panel.is_none());
     }
 
     #[test]
