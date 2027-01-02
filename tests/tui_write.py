@@ -7,6 +7,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -127,7 +128,10 @@ class Terminal:
 
     def resize(self, cols, rows):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        self.screen.resize(cols, rows)
+        # Ratatui emits only changed cells when the terminal size is unchanged.
+        # Clearing the reconstruction here would lose cells the real terminal retains.
+        if (cols, rows) != (self.screen.cols, self.screen.rows):
+            self.screen.resize(cols, rows)
 
     def contains(self, tokens):
         screen = " ".join(self.screen.text().split()).encode()
@@ -136,11 +140,13 @@ class Terminal:
             for token in tokens
         )
 
-    def wait(self, *tokens):
+    def wait(self, *tokens, alternatives=()):
+        groups = (tokens, *alternatives)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if self.contains(tokens):
-                return
+            for index, group in enumerate(groups):
+                if self.contains(group):
+                    return index
             if select.select([self.master], [], [], 0.1)[0]:
                 try:
                     data = os.read(self.master, 8192)
@@ -154,9 +160,10 @@ class Terminal:
                     if exc.errno == errno.EIO:
                         break
                     raise
-            if self.contains(tokens):
-                return
-        raise AssertionError(f"Missing {tokens!r}; screen:\n{self.screen.text()}\ninput tail: {self.transcript[-3000:]!r}")
+            for index, group in enumerate(groups):
+                if self.contains(group):
+                    return index
+        raise AssertionError(f"Missing {groups!r}; screen:\n{self.screen.text()}\ninput tail: {self.transcript[-3000:]!r}")
 
     def press(self, key):
         self.transcript.clear()
@@ -171,9 +178,12 @@ class Terminal:
 
     def prepare(self, direction):
         self.press(b"a" if direction == "apply" else b"s")
-        self.wait(b"CONFIRM", b"Apply:" if direction == "apply" else b"Save:",
-                  b"Before", b"After", b"confirm write",
-                  b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
+        if direction == "apply":
+            self.wait(b"CONFIRM", b"Apply:", b"Before", b"After",
+                      b"confirm write", b"File YAML -> Live ROS")
+        else:
+            self.wait(b"CONFIRM", b"Save:", "→".encode(),
+                      b"YAML only; no live ROS writes.", b"confirm write", b"File YAML <- Live ROS")
 
     def __enter__(self):
         try:
@@ -364,7 +374,8 @@ def test(directory):
         term.press(b"\r")
         term.wait(b"Parameter details", b"label", b"a: apply this", b"s: save this")
         term.prepare("save")
-        term.wait(b"1 parameter(s)", b'Scope: parameter "label" only')
+        term.wait(b"1 parameter(s)", 'label: "pending" → "other"'.encode())
+        assert "gain:" not in term.screen.text()
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"a: apply", b"s: save")
@@ -525,28 +536,16 @@ def test_wildcard_save(directory):
     def preview(term, *extra):
         term.press(b"s")
         term.wait(b"CONFIRM Save: Effective YAML <- Live ROS",
-                  b"selected live node: /apply_test/target",
-                  b"Shared definitions unchanged", b"No live ROS writes", *extra)
+                  b"Node: /apply_test/target",
+                  b"YAML only; no live ROS writes.", *extra)
+        assert "Affected" not in term.screen.text()
+        assert "Defined by:" not in term.screen.text()
 
     def change_gain(gain):
         external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: {gain}.0\n")
         cli("apply", external, TARGET, "-y")
 
     with Terminal(path, TARGET, effective=True) as term:
-        # A rejected single-parameter Save remains on the detail, and
-        # the alternative Apply can be previewed without refreshing.
-        term.press(b"/gain\r")
-        term.wait(b"Find: /gain")
-        term.press(b"\r")
-        term.wait(b"Details (node only)", b"Defined by: /apply_test/*")
-        term.press(b"s")
-        term.wait(b"Details (node only)", b"Plan rejected", b"shared selector")
-        term.press(b"a")
-        term.wait(b"CONFIRM Apply", b'Scope: parameter "gain" only')
-        term.press(b"n")
-        term.wait(b"Node only", b"s: save")
-        assert path.read_bytes() == shared and cli("fetch", TARGET) == before
-
         # No exact selector exists. Ordinary Save must not create one.
         term.press(b"s")
         term.wait(b"No changes; shared parameters skipped", b"Skipped shared parameters (2)")
@@ -561,7 +560,7 @@ def test_wildcard_save(directory):
                             '    gain: 4.0 # exact\n').encode()
         path.write_bytes(partial)
         refresh(term)
-        preview(term, b"Skipped shared parameters (1)", b'"label" (/apply_test/*)')
+        preview(term, b"Skipped shared parameters (1)", b"/apply_test/*: label", "gain: 4.0 → 1.0".encode())
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"Node only", b"s: save")
@@ -573,8 +572,12 @@ def test_wildcard_save(directory):
         source = partial + b'    label: "shared" # exact\n'
         path.write_bytes(source)
         refresh(term)
-        preview(term, b"Update winning exact selector: /apply_test/target",
-                b"Scope: winning exact definitions only")
+        preview(term, b"Live ROS (2)", "gain: 4.0 → 1.0".encode(),
+                'label: "shared" → "old"'.encode())
+        screen = term.screen.text()
+        assert "[shared]" not in screen and "[exact]" not in screen
+        assert "Skipped shared parameters" not in screen
+        assert screen.count("/apply_test/target") == 1
         term.press(b"n")
         term.wait(b"Node only", b"s: save")
         assert path.read_bytes() == source and cli("fetch", TARGET) == before
@@ -598,7 +601,7 @@ def test_wildcard_save(directory):
         assert path.read_bytes() == source and cli("fetch", TARGET) == live
         refresh(term)
 
-        preview(term, b"Update winning exact selector: /apply_test/target", b"2.0")
+        preview(term, "gain: 4.0 → 2.0".encode())
         term.press(b"y")
         term.wait(b"saved 2 parameter(s)")
         term.wait(b"Node only", b"s: save")
@@ -620,8 +623,11 @@ def test_wildcard_save(directory):
         term.press(b"\r")
         term.wait(b"Details (node only)", b"s: save this",
                   b"Defined by: /apply_test/target")
-        preview(term, b"Update winning exact selector: /apply_test/target",
-                b'Scope: parameter "gain" only')
+        preview(term, b"Live ROS (1)", "gain: 2.0 → 3.0".encode())
+        screen = term.screen.text()
+        assert "label:" not in screen
+        assert "[shared]" not in screen and "[exact]" not in screen
+        assert screen.count("/apply_test/target") == 1
         term.press(b"y")
         term.wait(b"saved 1 parameter(s)")
         term.wait(b"Node only", b"s: save")
@@ -643,11 +649,286 @@ def test_wildcard_save(directory):
         assert cli("fetch", sibling) == sibling_before
 
 
+def test_shared_save(directory):
+    path = directory / "shared.yaml"
+    external = directory / "live.yaml"
+    source = (b"/apply_test/*:\n  ros__parameters:\n"
+              b"    gain: 4.0 # shared comment\n"
+              b'    label: "shared"\n'
+              b"/apply_test/sibling:\n  ros__parameters:\n    gain: 9.0\n")
+    path.write_bytes(source)
+    target_before = cli("fetch", TARGET)
+    sibling_before = cli("fetch", "/apply_test/sibling")
+    sibling_comparison = cli("compare", path, "/apply_test/sibling")
+
+    def refresh(term):
+        term.press(b"r")
+        term.wait(b"Refreshing")
+        term.wait(b"Node only", b"Effective YAML", b"s: save")
+
+    def preview(term):
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"s: save shared", b"Defined by: /apply_test/*")
+        term.press(b"s")
+        term.wait(b"CONFIRM Shared Save", b"/apply_test/* [shared]",
+                  b"future matching nodes may be affected",
+                  b"Affected (4):", b"/apply_test/target", b"/apply_test/slow",
+                  b"Overridden (1): /apply_test/sibling", b"Unmatched: 1",
+                  "gain: 4.0 →".encode(), b"confirm write")
+
+    with Terminal(path, TARGET, effective=True) as term:
+        preview(term)
+        print("SHARED_SAVE_PREVIEW\n" + term.screen.text(), flush=True)
+        term.resize(60, 8)
+        term.wait(b"Scroll to end")
+        term.press(b"y")
+        assert path.read_bytes() == source
+        term.press(b"\r")
+        term.wait(b"Scroll to end")
+        assert path.read_bytes() == source
+        term.resize(110, 26)
+        term.wait(b"Enter/y: confirm write")
+        term.press(b"\x1b")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source
+        preview(term)
+        term.press(b"n")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source and cli("fetch", TARGET) == target_before
+
+        # A changed winning origin prevents shared preparation, keeps
+        # the parameter details open, and allows a fresh Apply preview.
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"Defined by: /apply_test/*")
+        changed_origin = source + f"{TARGET}:\n  ros__parameters:\n    gain: 8.0\n".encode()
+        path.write_bytes(changed_origin)
+        term.press(b"s")
+        term.wait(b"Details (node only)", b"Plan rejected", b"no write")
+        term.press(b"a")
+        term.wait(b"CONFIRM Apply", b'Scope: parameter "gain" only', b"8.0")
+        term.press(b"n")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == changed_origin and cli("fetch", TARGET) == target_before
+        path.write_bytes(source)
+        refresh(term)
+
+        # Stale source, live input, and graph are independently refused.
+        preview(term)
+        stale = source + b"# external edit\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"file not saved")
+        assert path.read_bytes() == stale and cli("fetch", TARGET) == target_before
+        path.write_bytes(source)
+        refresh(term)
+
+        preview(term)
+        external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: 2.0\n")
+        cli("apply", external, TARGET, "-y")
+        live = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"file not")
+        assert path.read_bytes() == source and cli("fetch", TARGET) == live
+        refresh(term)
+
+        # Real DDS discovery may transiently lose a fixture node. Such
+        # a reviewed graph change must fail closed, not be bypassed by
+        # production code. For the successful-write test only, explicitly
+        # refresh and review a new plan (bounded to three attempts).
+        for attempt in range(3):
+            preview(term)
+            term.wait("gain: 4.0 → 2.0".encode())
+            term.press(b"\r")
+            outcome = term.wait(
+                b"saved shared definition",
+                # The narrow comparison panel may wrap "file not saved"
+                # across bordered rows; use independent visible tokens.
+                alternatives=((b"visible graph changed", b"file not", b"r: refresh"),),
+            )
+            if outcome == 0:
+                break
+            assert path.read_bytes() == source and cli("fetch", TARGET) == live
+            assert cli("fetch", "/apply_test/sibling") == sibling_before
+            print(f"Graph changed before shared test commit; explicit fresh review {attempt + 1}", flush=True)
+            refresh(term)
+        else:
+            raise AssertionError("Shared Save never obtained a stable reviewed graph")
+        term.wait(b"Node only", b"a: apply")
+        assert path.read_bytes() == source.replace(b"gain: 4.0", b"gain: 2.0")
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", "/apply_test/sibling") == sibling_before
+        assert cli("compare", path, "/apply_test/sibling") == sibling_comparison
+
+        # Restore the source only through the disposable fixture to exercise
+        # graph drift independently after the successful shared commit.
+        path.write_bytes(source)
+        refresh(term)
+        preview(term)
+        extra = subprocess.Popen([sys.executable, "-u", "-c",
+            "import rclpy; from rclpy.node import Node; rclpy.init(args=[]); "
+            "n=Node('newcomer', namespace='/apply_test'); "
+            "print('READY', flush=True); rclpy.spin(n)"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            assert select.select([extra.stdout], [], [], 10)[0]
+            assert extra.stdout.readline().strip() == "READY"
+            assert "/apply_test/newcomer" in cli("nodes")
+            term.press(b"y")
+            term.wait(b"visible graph changed", b"file not")
+            assert path.read_bytes() == source and cli("fetch", TARGET) == live
+        finally:
+            extra.send_signal(signal.SIGINT)
+            try:
+                extra.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                extra.kill()
+                extra.wait()
+
+        # A later exact definition wins: uppercase S is not available.
+        shadowed = (source + f"{TARGET}:\n  ros__parameters:\n    gain: 8.0\n".encode())
+        path.write_bytes(shadowed)
+        refresh(term)
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        term.press(b"\r")
+        term.wait(b"Details (node only)", b"Defined by: /apply_test/target")
+        assert "s: save shared" not in term.screen.text()
+        term.press(b"S")
+        term.wait(b"Details (node only)")
+        assert path.read_bytes() == shadowed and cli("fetch", TARGET) == live
+        term.press(b"\x1b")
+        term.wait(b"Node only", b"a: apply")
+
+
+def test_shared_bulk_save(directory):
+    path = directory / "shared-bulk.yaml"
+    external = directory / "bulk-live.yaml"
+    source = (b"/apply_test/**:\n  ros__parameters:\n"
+              b'    label: "shared" # global label\n'
+              b'    commands: ["planned"]\n'
+              b"/apply_test/*:\n  ros__parameters:\n"
+              b"    gain: 4.0 # shared gain\n"
+              b"/apply_test/sibling:\n  ros__parameters:\n    gain: 9.0\n"
+              + f"{TARGET}:\n  ros__parameters:\n    untouched: 7\n".encode())
+    path.write_bytes(source)
+    sibling = "/apply_test/sibling"
+    target_before, sibling_before = cli("fetch", TARGET), cli("fetch", sibling)
+
+    def unchanged(original=source, live=target_before):
+        assert path.read_bytes() == original
+        assert cli("fetch", TARGET) == live
+        assert cli("fetch", sibling) == sibling_before
+
+    def preview(term):
+        term.resize(150, 100)
+        term.press(b"S")
+        term.wait(b"CONFIRM Shared Save",
+                  b"/apply_test/** [shared]", b"/apply_test/* [shared]",
+                  b"/apply_test/target",
+                  'commands: ["planned"] → ["old"]'.encode(),
+                  'label: "shared" → "old"'.encode(),
+                  "gain: 4.0 →".encode(), "untouched: 7 → 42".encode(),
+                  b"Overridden (1): /apply_test/sibling",
+                  b"Enter/y: confirm write")
+        assert "Defined by:" not in term.screen.text()
+        assert "Overridden (0)" not in term.screen.text()
+        assert "[exact]" not in term.screen.text()
+
+    with Terminal(path, TARGET, effective=True) as term:
+        term.wait(b"S: save all")
+        # Normal lowercase s still skips all three shared differences.
+        term.press(b"s")
+        term.wait(b"Skipped shared parameters (3)", "untouched: 7 → 42".encode(),
+                  b"/apply_test/**: commands, label", b"/apply_test/*: gain")
+        term.press(b"n")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+        # A find query must not narrow any bulk scope.
+        term.press(b"/\x15gain\r")
+        term.wait(b"Find: /gain")
+        preview(term)
+        term.press(b"\x1b")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+
+        # A truncated impact review cannot be accepted with y.
+        preview(term)
+        term.resize(60, 8)
+        term.wait(b"Scroll to end")
+        term.press(b"y")
+        assert path.read_bytes() == source
+        term.press(b"\r")
+        term.wait(b"Scroll to end")
+        assert path.read_bytes() == source
+        term.resize(150, 100)
+        term.wait(b"confirm write")
+        term.press(b"n")
+        term.wait(b"Node only", b"S: save all")
+        unchanged()
+
+        # No partial exact or shared write on invalid input or stale source.
+        invalid = source.replace(b"gain: 4.0", b"gain: 4")
+        path.write_bytes(invalid)
+        term.refresh()
+        term.press(b"S")
+        term.wait(b"Plan rejected", b"type mismatch", b"file not saved")
+        unchanged(invalid)
+        path.write_bytes(source)
+        term.refresh()
+        preview(term)
+        stale = source + b"# external edit\n"
+        path.write_bytes(stale)
+        term.press(b"y")
+        term.wait(b"YAML source changed", b"file not saved")
+        unchanged(stale)
+        path.write_bytes(source)
+        term.refresh()
+
+        # One of several changed live values invalidates the entire transaction.
+        preview(term)
+        external.write_text(f"{TARGET}:\n  ros__parameters:\n    gain: 2.0\n")
+        cli("apply", external, TARGET, "-y")
+        live = cli("fetch", TARGET)
+        term.press(b"y")
+        term.wait(b"changed during preflight", b"file not saved")
+        unchanged(source, live)
+        term.refresh()
+
+        # A real DDS discovery change must fail closed; explicitly review a
+        # fresh plan in the fixture if the graph temporarily changed.
+        for attempt in range(3):
+            preview(term)
+            term.press(b"\r")
+            outcome = term.wait(b"saved shared definitions",
+                                alternatives=((b"visible graph changed", b"file not", b"r: refresh"),))
+            if outcome == 0:
+                break
+            unchanged(source, live)
+            term.refresh()
+        else:
+            raise AssertionError("Bulk Shared Save never obtained a stable reviewed graph")
+        term.wait(b"Node only", b"a: apply")
+        expected = (source.replace(b'label: "shared"', b'label: "old"')
+                    .replace(b'commands: ["planned"]', b'commands: ["old"]')
+                    .replace(b"gain: 4.0", b"gain: 2.0")
+                    .replace(b"untouched: 7", b"untouched: 42"))
+        unchanged(expected, live)
+        # A later exact sibling override remains byte-for-byte intact.
+        assert b"gain: 9.0" in path.read_bytes()
+
+
+
 if __name__ == "__main__":
     # Separate runs give the exact and wildcard scenarios fresh fixtures.
     wildcard_only = sys.argv[1:] == ["--wildcard"]
     wildcard_save = sys.argv[1:] == ["--wildcard-save"]
-    assert not sys.argv[1:] or wildcard_only or wildcard_save, sys.argv
+    shared_save = sys.argv[1:] == ["--shared-save"]
+    shared_bulk_save = sys.argv[1:] == ["--shared-bulk-save"]
+    assert not sys.argv[1:] or wildcard_only or wildcard_save or shared_save or shared_bulk_save, sys.argv
     # Temporary fixture only; domain and network isolated by CI.
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -665,13 +946,21 @@ if __name__ == "__main__":
                 test_wildcard(directory)
             elif wildcard_save:
                 test_wildcard_save(directory)
+            elif shared_save:
+                test_shared_save(directory)
+            elif shared_bulk_save:
+                test_shared_bulk_save(directory)
             else:
                 test(directory)
             transcript = os.pread(log.fileno(), 65536, 0)
-            expected_sets = 2 if wildcard_save else 4 if wildcard_only else 5
+            expected_sets = 1 if shared_save or shared_bulk_save else 2 if wildcard_save else 4 if wildcard_only else 5
             assert transcript.count(b"TARGET_SET_ENTERED") == expected_sets, transcript
-            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save else 1), transcript
-            if wildcard_save:
+            assert transcript.count(b"SLOW_SET_ENTERED") == (0 if wildcard_only or wildcard_save or shared_save or shared_bulk_save else 1), transcript
+            if shared_bulk_save:
+                print("ANBAI_TUI_SHARED_BULK_SAVE_PASS")
+            elif shared_save:
+                print("ANBAI_TUI_SHARED_SAVE_PASS")
+            elif wildcard_save:
                 print("ANBAI_TUI_WILDCARD_SAVE_PASS")
             else:
                 print("ANBAI_TUI_WILDCARD_APPLY_PASS" if wildcard_only else "ANBAI_TUI_WRITE_PASS")

@@ -28,6 +28,7 @@ It requires an interactive terminal. The first read starts automatically.
 | `r` | Refresh the current target |
 | `e` | Open the external editor |
 | `a` / `s` (parameters) | Prepare Apply / Save for all file parameters |
+| Shift+S (wildcard parameter list) | Review Save of all winning exact and shared definitions |
 | `a` / `s` (details) | Prepare Apply / Save for this different parameter only |
 | `?` | Keyboard help and status symbols |
 | `q` / Ctrl-C | Quit when no confirmed write is in flight |
@@ -86,15 +87,55 @@ definitions and explicitly lists skipped differences; only winning exact
 definitions are updated. Unknown origins or invalid exact edits still refuse
 the plan. Select an exact-winning
 parameter in the detail view to save it individually. Use the editor outside
-anbai to explicitly restructure the YAML.
+anbai to explicitly restructure the YAML, or use Shared Save below to edit
+the existing winning shared definition.
 
 The entire typed selector map and selector order are validated for the
 candidate, followed by native effective resolution and attribution for the
 target. The existing source identity/byte and live rechecks, atomic replacement,
 and confirmation apply. Shared definitions, other nodes' effective values,
 and live ROS parameters remain unchanged. The external editor shortcut
-remains disabled for wildcard files. Explicit shared-definition editing is
-not supported. The CLI Apply/Save/Preview exact-only subset is unchanged.
+remains disabled for wildcard files. The CLI Apply/Save/Preview exact-only
+subset is unchanged.
+
+### Explicit shared selector Save
+
+From the details of a different, same-type parameter with a verified
+winning **shared selector**, press `s` to review Shared Save. As with ordinary
+Save, Enter or `y` confirms after the complete review; Esc or `n` cancels.
+In the parameter list,
+lowercase `s` is still exact-only; **Shift+S** reviews an explicit bulk Save
+of all winning exact and shared definitions from the selected live node.
+It operates on all effective file parameters regardless of search/filter.
+No selectors or parameter keys are added. An invalid, missing, or
+unverifiable parameter rejects the entire plan rather than writing a subset.
+
+All TUI Save confirmations use the same compact before → after change list.
+Ordinary Save identifies the file and selected node; differing shared
+parameters that are skipped are listed together by selector, only when present.
+For Shared Save, the compact confirmation groups changes by their winning
+selector (with a short `[shared]` suffix only for wildcard definitions), including
+the selected live node and file, each before → after value, visible affected
+nodes, and overridden nodes when present. Bulk Save groups parameters with
+identical selector and impact; different overrides are reported separately.
+An exact selector identifies its sole affected node, so the list is not repeated.
+For shared selectors, a nonzero unmatched count is shown without listing
+unaffected nodes. These
+are YAML effects on next load, not changes to running ROS parameters.
+Future or undiscovered matching nodes may also use the new value. Scroll
+to the end of the plan to enable confirmation if it does not fit.
+
+The graph is a bounded DDS observation, not an inventory. Shared Save
+rejects duplicate or invalid graph names, an incomplete/native provenance
+audit, more than 128 visible nodes, ambiguous source edits, or changes to
+the graph, source bytes, or selected live value between review and write.
+No wildcard matcher is implemented independently; native rclcpp resolves
+each concrete node before and after the complete candidate, not once per
+parameter. A single-parameter Save changes one definition; bulk Save changes
+only the reviewed existing winning definitions, preserving all other typed
+values and selector order. All changes are committed in one atomic replacement,
+with the normal source identity and live-value rechecks. There is no live ROS write, no automatic retry,
+and no guarantee against changes racing after the final observation.
 
 ## Parameter comparison
 

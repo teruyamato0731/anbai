@@ -25,9 +25,12 @@ unsafe extern "C" {
         path: *const c_char,
         node: *const c_char,
         with_origins: i32,
+        allow_unmatched: i32,
     ) -> *mut c_void;
     fn anbai_effective_selector_count(handle: *const c_void) -> usize;
     fn anbai_effective_selector(handle: *const c_void, index: usize) -> *const c_char;
+    fn anbai_effective_matched_count(handle: *const c_void) -> usize;
+    fn anbai_effective_matched(handle: *const c_void, index: usize) -> *const c_char;
     fn anbai_effective_origin(handle: *const c_void, index: usize) -> *const c_char;
     fn anbai_effective_close(handle: *mut c_void);
     fn anbai_effective_count(handle: *const c_void) -> usize;
@@ -38,7 +41,10 @@ unsafe extern "C" {
 enum Reader {
     Exact,
     Selector,
-    Effective { with_origins: bool },
+    Effective {
+        with_origins: bool,
+        allow_unmatched: bool,
+    },
 }
 
 struct Handle(NonNull<c_void>, Reader);
@@ -74,9 +80,15 @@ impl Handle {
             match reader {
                 Reader::Exact => anbai_read_open(path.as_ptr(), node.as_ptr()),
                 Reader::Selector => anbai_read_open_selector(path.as_ptr(), node.as_ptr()),
-                Reader::Effective { with_origins } => {
-                    anbai_effective_open(path.as_ptr(), node.as_ptr(), i32::from(with_origins))
-                }
+                Reader::Effective {
+                    with_origins,
+                    allow_unmatched,
+                } => anbai_effective_open(
+                    path.as_ptr(),
+                    node.as_ptr(),
+                    i32::from(with_origins),
+                    i32::from(allow_unmatched),
+                ),
             }
         })
         .map(|handle| Self(handle, reader))
@@ -152,7 +164,15 @@ impl Handle {
                 return Err("duplicate native parameter name".into());
             }
         }
-        if values.is_empty() {
+        if values.is_empty()
+            && !matches!(
+                self.1,
+                Reader::Effective {
+                    allow_unmatched: true,
+                    ..
+                }
+            )
+        {
             return Err("empty parameter map".into());
         }
         Ok(values)
@@ -173,6 +193,7 @@ pub(super) fn read_effective(path: &Path, fqn: &str) -> Result<BTreeMap<String, 
         fqn,
         Reader::Effective {
             with_origins: false,
+            allow_unmatched: false,
         },
     )?
     .read()
@@ -180,6 +201,7 @@ pub(super) fn read_effective(path: &Path, fqn: &str) -> Result<BTreeMap<String, 
 
 pub(super) struct Provenance {
     pub(super) selectors: Vec<String>,
+    pub(super) matched_selectors: Vec<String>,
     pub(super) origins: BTreeMap<String, String>,
 }
 
@@ -187,7 +209,22 @@ pub(super) fn read_effective_with_origins(
     path: &Path,
     fqn: &str,
 ) -> Result<(BTreeMap<String, Value>, Option<Provenance>)> {
-    let handle = Handle::open(path, fqn, Reader::Effective { with_origins: true })?;
+    read_effective_provenance(path, fqn, false)
+}
+
+pub(super) fn read_effective_provenance(
+    path: &Path,
+    fqn: &str,
+    allow_unmatched: bool,
+) -> Result<(BTreeMap<String, Value>, Option<Provenance>)> {
+    let handle = Handle::open(
+        path,
+        fqn,
+        Reader::Effective {
+            with_origins: true,
+            allow_unmatched,
+        },
+    )?;
     let values = handle.read()?;
     // This is a best-effort source attribution for a read-only display.
     // Return unknown on any incompleteness instead of guessing.
@@ -202,6 +239,12 @@ pub(super) fn read_effective_with_origins(
             let ptr = unsafe { anbai_effective_selector(handle.0.as_ptr(), index) };
             selectors.push(handle.copy_string(ptr)?);
         }
+        let matched_count = unsafe { anbai_effective_matched_count(handle.0.as_ptr()) };
+        let mut matched_selectors = Vec::with_capacity(matched_count);
+        for index in 0..matched_count {
+            let ptr = unsafe { anbai_effective_matched(handle.0.as_ptr(), index) };
+            matched_selectors.push(handle.copy_string(ptr)?);
+        }
         let count = unsafe { anbai_effective_count(handle.0.as_ptr()) };
         let mut origins = BTreeMap::new();
         for index in 0..count {
@@ -213,7 +256,11 @@ pub(super) fn read_effective_with_origins(
                 return Err("duplicate native provenance".into());
             }
         }
-        Ok(Provenance { selectors, origins })
+        Ok(Provenance {
+            selectors,
+            matched_selectors,
+            origins,
+        })
     })()
     .ok();
     Ok((values, provenance))

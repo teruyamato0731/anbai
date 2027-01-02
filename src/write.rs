@@ -1,7 +1,7 @@
 //! Shared write execution and typed TUI preview plans. No terminal I/O.
 use crate::{
-    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, files, fqn, local_ros,
-    preview, read_live, render, save,
+    DISCOVERY, POLL, RESPONSE, Result, apply, compare, discover_names, discover_shared_names,
+    files, fqn, local_ros, preview, read_live, render, save,
 };
 use rclrs::*;
 use ros_env::rcl_interfaces::{
@@ -25,12 +25,14 @@ type Parameters = BTreeMap<String, ParameterValue>;
 pub(super) enum Direction {
     Apply,
     Save,
+    SaveShared,
 }
 impl Direction {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Apply => "Apply: File YAML -> Live ROS",
             Self::Save => "Save: File YAML <- Live ROS",
+            Self::SaveShared => "Save shared: YAML selector <- Live ROS",
         }
     }
 }
@@ -41,13 +43,16 @@ pub(super) enum Scope {
     // Bulk TUI Save: only winning exact definitions, never shared.
     ExactDefinitions,
     Parameter(String),
+    SharedParameter { name: String, selector: String },
+    // Explicit bulk Save including shared winners, from the selected node.
+    SharedAll,
 }
 
 impl Scope {
     fn file_parameters(&self, mut file: Parameters) -> Result<Parameters> {
         match self {
-            Self::All | Self::ExactDefinitions => Ok(file),
-            Self::Parameter(name) => {
+            Self::All | Self::ExactDefinitions | Self::SharedAll => Ok(file),
+            Self::Parameter(name) | Self::SharedParameter { name, .. } => {
                 let value = file
                     .remove(name)
                     .ok_or_else(|| format!("parameter {name:?} no longer exists in YAML"))?;
@@ -81,8 +86,114 @@ pub(super) struct Plan {
     live: Parameters,
     changes: Vec<Parameter>,
     candidate: Option<String>,
+    shared_graph: Option<Vec<String>>,
     description: String,
     skipped_shared: usize,
+}
+
+// TUI saves use the same compact value list. Shared changes additionally show
+// each verified winning definition and its visible impact; the review is
+// derived from the actual candidate, never a second planning pass.
+fn compact_save_review(
+    path: &Path,
+    target: &str,
+    file: &Parameters,
+    changes: &[Parameter],
+    impact: Option<&preview::SharedCandidate>,
+    skipped: &[(String, String)],
+) -> Result<String> {
+    let mut description = String::new();
+    let mut pending: BTreeMap<_, _> = changes
+        .iter()
+        .map(|change| (change.name.as_str(), &change.value))
+        .collect();
+    if pending.len() != changes.len() {
+        return Err("duplicate changes in Save review; file not saved".into());
+    }
+    writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+    if impact.is_some_and(|review| review.impacts.iter().any(|group| group.selector != target)) {
+        writeln!(
+            &mut description,
+            "Warning: Visible nodes only; future matching nodes may be affected."
+        )?;
+    }
+    writeln!(&mut description, "YAML only; no live ROS writes.")?;
+    if save::has_resize(file, changes) {
+        writeln!(&mut description, "Warning: {}", save::RESIZE_WARNING)?;
+    }
+    if let Some(impact) = impact {
+        for group in &impact.impacts {
+            let shared = group.selector != target;
+            writeln!(
+                &mut description,
+                "\n{}{}",
+                group.selector,
+                if shared { "  [shared]" } else { "" }
+            )?;
+            for name in &group.parameters {
+                let value = pending
+                    .remove(name.as_str())
+                    .ok_or("missing or repeated change in shared review; file not saved")?;
+                append_save_value(&mut description, file, name, value)?;
+            }
+            // An exact selector identifies its only affected node already.
+            if shared {
+                writeln!(
+                    &mut description,
+                    "  Affected ({}): {}",
+                    group.affected.len(),
+                    group.affected.join(", ")
+                )?;
+                if !group.overridden.is_empty() {
+                    writeln!(
+                        &mut description,
+                        "  Overridden ({}): {}",
+                        group.overridden.len(),
+                        group.overridden.join(", ")
+                    )?;
+                }
+                if group.unmatched != 0 {
+                    writeln!(&mut description, "  Unmatched: {}", group.unmatched)?;
+                }
+            }
+        }
+    } else if !changes.is_empty() {
+        writeln!(&mut description)?;
+        for (name, value) in std::mem::take(&mut pending) {
+            append_save_value(&mut description, file, name, value)?;
+        }
+    }
+    if !skipped.is_empty() {
+        writeln!(
+            &mut description,
+            "\nSkipped shared parameters ({}):",
+            skipped.len()
+        )?;
+        let mut by_origin = BTreeMap::<_, Vec<_>>::new();
+        for (name, origin) in skipped {
+            by_origin.entry(origin).or_default().push(name.as_str());
+        }
+        for (origin, names) in by_origin {
+            writeln!(&mut description, "  {origin}: {}", names.join(", "))?;
+        }
+        writeln!(&mut description, "Shift+S: review all definitions")?;
+    }
+    if !pending.is_empty() {
+        return Err("Save review is incomplete; file not saved".into());
+    }
+    Ok(description)
+}
+
+fn append_save_value(
+    description: &mut String,
+    file: &Parameters,
+    name: &str,
+    value: &ParameterValue,
+) -> Result<()> {
+    let (_, before) = render(file.get(name).ok_or("missing original parameter")?)?;
+    let (_, after) = render(value)?;
+    writeln!(description, "  {name}: {before} → {after}")?;
+    Ok(())
 }
 
 impl Plan {
@@ -93,9 +204,21 @@ impl Plan {
         scope: Scope,
         expected_effective: bool,
     ) -> Result<(Self, Vec<compare::ComparisonRow>)> {
+        let shared_selector = match (&scope, direction) {
+            (Scope::SharedParameter { selector, .. }, Direction::SaveShared)
+                if expected_effective =>
+            {
+                Some(selector.as_str())
+            }
+            (Scope::SharedAll, Direction::SaveShared) if expected_effective => None,
+            (Scope::SharedParameter { .. } | Scope::SharedAll, _) | (_, Direction::SaveShared) => {
+                return Err("shared Save requires explicit shared scope".into());
+            }
+            _ => None,
+        };
         let source = match direction {
             Direction::Apply => Source::Apply(files::ReadSource::open(path)?),
-            Direction::Save => Source::Save(files::Source::open(path)?),
+            Direction::Save | Direction::SaveShared => Source::Save(files::Source::open(path)?),
         };
         let text = match &source {
             Source::Apply(s) => s.text(),
@@ -110,13 +233,13 @@ impl Plan {
             .map(|(name, value)| Ok((name, compare::into_ros(value)?)))
             .collect::<Result<Parameters>>()?;
         let (_context, mut executor, node, local_name) = local_ros()?;
-        let names = discover_names(
+        let mut graph = discover_names(
             &mut executor,
             &node,
             &local_name,
             Duration::from_millis(300),
         )?;
-        let (names, values) = read_live(&mut executor, &node, target, &names)?;
+        let (names, values) = read_live(&mut executor, &node, target, &graph)?;
         let live: Parameters = names.into_iter().zip(values).collect();
         let mut rows = compare::comparison_rows(&file, &live)?;
         for row in &mut rows {
@@ -143,11 +266,58 @@ impl Plan {
             }
             file.retain(|name, _| origins.get(name).is_some_and(|origin| origin == target));
         }
+        let mut shared_impact = None;
         let (changes, candidate, original) = match &source {
             Source::Apply(_) => (apply::plan(&file, &live)?, None, &live),
             Source::Save(s) => {
                 let changes = save::plan(&file, &live)?;
-                let candidate = if effective {
+                if shared_selector.is_some() && changes.len() != 1 {
+                    return Err("shared Save requires one different typed parameter".into());
+                }
+                let candidate = if direction == Direction::SaveShared && !changes.is_empty() {
+                    // The read service can appear before the graph settles. Use a
+                    // longer, fresh bounded observation for the shared scope.
+                    graph = discover_shared_names(
+                        &mut executor,
+                        &node,
+                        &local_name,
+                        Duration::from_secs(2),
+                    )?;
+                    let result = if let Some(selector) = shared_selector {
+                        let [change] = changes.as_slice() else {
+                            return Err("shared Save requires one different typed parameter".into());
+                        };
+                        preview::save_shared_candidate(s.text(), target, selector, change, &graph)?
+                    } else {
+                        preview::save_reviewed_candidate(
+                            s.text(),
+                            target,
+                            &changes,
+                            &origins,
+                            &graph,
+                        )?
+                    };
+                    // Recheck the selected live input and graph before showing the confirmation.
+                    let observed = read_service!(
+                        executor,
+                        node,
+                        target,
+                        "get_parameters",
+                        GetParameters,
+                        GetParameters_Response,
+                        GetParameters_Request {
+                            names: file.keys().cloned().collect()
+                        }
+                    );
+                    save::recheck(&file, &live, &observed.values)?;
+                    let current =
+                        discover_shared_names(&mut executor, &node, &local_name, Duration::ZERO)?;
+                    verify_shared_graph(&graph, &current)?;
+                    s.recheck()?;
+                    let candidate = result.text.clone();
+                    shared_impact = Some(result);
+                    candidate
+                } else if effective {
                     preview::save_effective_candidate(s.text(), target, &changes)?
                 } else {
                     preview::save_candidate(s.text(), target, &changes)?
@@ -155,76 +325,94 @@ impl Plan {
                 (changes, Some(candidate), &file)
             }
         };
-        let mut description = String::new();
-        if effective {
-            if direction == Direction::Apply {
-                writeln!(
-                    &mut description,
-                    "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
-                )?;
-            } else {
-                writeln!(
-                    &mut description,
-                    "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
-                )?;
-                writeln!(&mut description, "Update winning exact selector: {target}")?;
-                writeln!(
-                    &mut description,
-                    "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
-                )?;
-            }
-            if scope == Scope::ExactDefinitions {
-                writeln!(&mut description, "Scope: winning exact definitions only")?;
-                writeln!(
-                    &mut description,
-                    "Skipped shared parameters ({}):",
-                    skipped.len()
-                )?;
-                for (name, origin) in &skipped {
-                    writeln!(&mut description, "  {name:?} ({origin})")?;
-                }
-                if !skipped.is_empty() {
+        let description = if direction != Direction::Apply {
+            compact_save_review(
+                path,
+                target,
+                &file,
+                &changes,
+                shared_impact.as_ref(),
+                &skipped,
+            )?
+        } else {
+            let mut description = String::new();
+            if effective {
+                if direction == Direction::Apply {
                     writeln!(
                         &mut description,
-                        "Open parameter details to edit a shared definition explicitly.\n"
+                        "Effective YAML -> selected live node: {target}\nNo YAML changes; other nodes unchanged.\n"
+                    )?;
+                } else {
+                    writeln!(
+                        &mut description,
+                        "Effective YAML <- selected live node: {target}\nSave only the concrete node's YAML definition."
+                    )?;
+                    writeln!(&mut description, "Update winning exact selector: {target}")?;
+                    writeln!(
+                        &mut description,
+                        "Shared definitions unchanged; applies on future startup of this node.\nNo live ROS writes; other nodes unchanged.\n"
                     )?;
                 }
-            } else if scope == Scope::All {
+                if scope == Scope::ExactDefinitions {
+                    writeln!(&mut description, "Scope: winning exact definitions only")?;
+                    writeln!(
+                        &mut description,
+                        "Skipped shared parameters ({}):",
+                        skipped.len()
+                    )?;
+                    for (name, origin) in &skipped {
+                        writeln!(&mut description, "  {name:?} ({origin})")?;
+                    }
+                    if !skipped.is_empty() {
+                        writeln!(
+                            &mut description,
+                            "Use Shift+S to review all definitions, or open parameter details.\n"
+                        )?;
+                    }
+                } else if scope == Scope::All {
+                    writeln!(
+                        &mut description,
+                        "Scope: all effective parameters for this node only\n"
+                    )?;
+                }
+            }
+            if let Scope::Parameter(name) | Scope::SharedParameter { name, .. } = &scope {
+                writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
+            }
+            if direction != Direction::Apply && save::has_resize(&file, &changes) {
+                writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
+            }
+            for change in &changes {
+                let current = original
+                    .get(&change.name)
+                    .ok_or("missing original parameter")?;
+                let (kind, before) = render(current)?;
+                let (_, after) = render(&change.value)?;
                 writeln!(
                     &mut description,
-                    "Scope: all effective parameters for this node only\n"
+                    "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
+                    change.name
                 )?;
+                // Keep the whole plan inspectable within the TUI scroll range.
+                if description.len() > 32 * 1024 {
+                    return Err(if scope == Scope::SharedAll {
+                        "TUI preview too large; save individual parameters"
+                    } else {
+                        "TUI preview too large; use the explicit CLI dry-run and confirmation"
+                    }
+                    .into());
+                }
             }
-        }
-        if let Scope::Parameter(name) = &scope {
-            writeln!(&mut description, "Scope: parameter {name:?} only\n")?;
-        }
-        if direction == Direction::Save && save::has_resize(&file, &changes) {
-            writeln!(&mut description, "Warning: {}\n", save::RESIZE_WARNING)?;
-        }
-        for change in &changes {
-            let current = original
-                .get(&change.name)
-                .ok_or("missing original parameter")?;
-            let (kind, before) = render(current)?;
-            let (_, after) = render(&change.value)?;
-            writeln!(
-                &mut description,
-                "{:?} ({kind})\n  Before: {before}\n  After:  {after}\n",
-                change.name
-            )?;
-            // Keep the whole plan inspectable within the TUI scroll range.
-            if description.len() > 32 * 1024 {
-                return Err(
-                    "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
-                );
-            }
-        }
-        writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+            writeln!(&mut description, "File: {path:?}\nNode: {target}")?;
+            description
+        };
         if description.len() > 32 * 1024 {
-            return Err(
-                "TUI preview too large; use the explicit CLI dry-run and confirmation".into(),
-            );
+            return Err(if scope == Scope::SharedAll {
+                "TUI preview too large; save individual parameters"
+            } else {
+                "TUI preview too large; use the explicit CLI dry-run and confirmation"
+            }
+            .into());
         }
         Ok((
             Self {
@@ -237,6 +425,7 @@ impl Plan {
                 live,
                 changes,
                 candidate,
+                shared_graph: shared_impact.map(|_| graph),
                 description,
                 skipped_shared: skipped.len(),
             },
@@ -265,7 +454,7 @@ impl Plan {
         if self.changes.is_empty() {
             return Err("empty plan; no write".into());
         }
-        let (_context, mut executor, node, _) = local_ros()?;
+        let (_context, mut executor, node, local_name) = local_ros()?;
         match self.source {
             Source::Apply(source) => execute_apply(
                 &mut executor,
@@ -276,6 +465,38 @@ impl Plan {
                 self.changes,
                 || source.recheck(),
             ),
+            Source::Save(source) if self.direction == Direction::SaveShared => {
+                let graph = self.shared_graph.ok_or("missing shared graph snapshot")?;
+                source.recheck()?;
+                let observed_graph = discover_shared_names(
+                    &mut executor,
+                    &node,
+                    &local_name,
+                    Duration::from_secs(2),
+                )?;
+                let observed = read_service!(
+                    executor,
+                    node,
+                    &self.target,
+                    "get_parameters",
+                    GetParameters,
+                    GetParameters_Response,
+                    GetParameters_Request {
+                        names: self.file.keys().cloned().collect()
+                    }
+                );
+                save::recheck(&self.file, &self.live, &observed.values)?;
+                verify_shared_graph(&graph, &observed_graph)?;
+                let final_graph =
+                    discover_shared_names(&mut executor, &node, &local_name, Duration::ZERO)?;
+                verify_shared_graph(&graph, &final_graph)?;
+                source.commit(self.candidate.as_deref().ok_or("missing save candidate")?)?;
+                Ok(format!(
+                    "saved shared definition{} to {:?}",
+                    if self.changes.len() == 1 { "" } else { "s" },
+                    self.path
+                ))
+            }
             Source::Save(source) => execute_save(
                 &mut executor,
                 &node,
@@ -289,6 +510,18 @@ impl Plan {
             ),
         }
     }
+}
+
+fn verify_shared_graph(reviewed: &[String], observed: &[String]) -> Result<()> {
+    if reviewed == observed {
+        return Ok(());
+    }
+    let added = observed.iter().find(|name| !reviewed.contains(name));
+    let removed = reviewed.iter().find(|name| !observed.contains(name));
+    Err(format!(
+        "visible graph changed since shared preview; file not saved (added: {added:?}; removed: {removed:?})"
+    )
+    .into())
 }
 
 // These functions are also the existing CLI's final execution path. They
@@ -486,6 +719,116 @@ mod tests {
             integer_value: n,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn compact_review_groups_values_and_keeps_all_affected_nodes() {
+        let target = "/robot/controller";
+        let file = Parameters::from([
+            ("gain".into(), value(1)),
+            ("scale".into(), value(2)),
+            ("exact".into(), value(3)),
+        ]);
+        let changes = [
+            Parameter {
+                name: "gain".into(),
+                value: value(4),
+            },
+            Parameter {
+                name: "scale".into(),
+                value: value(5),
+            },
+            Parameter {
+                name: "exact".into(),
+                value: value(6),
+            },
+        ];
+        let mut impact = preview::SharedCandidate {
+            text: String::new(),
+            impacts: vec![
+                preview::DefinitionImpact {
+                    selector: "/robot/*".into(),
+                    parameters: vec!["gain".into(), "scale".into()],
+                    affected: vec![target.into(), "/robot/drive".into()],
+                    overridden: vec!["/robot/sibling".into()],
+                    unmatched: 1,
+                },
+                preview::DefinitionImpact {
+                    selector: target.into(),
+                    parameters: vec!["exact".into()],
+                    affected: vec![target.into()],
+                    overridden: vec![],
+                    unmatched: 3,
+                },
+            ],
+        };
+        let text = compact_save_review(
+            Path::new("robot.yaml"),
+            target,
+            &file,
+            &changes,
+            Some(&impact),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(text.matches("/robot/*  [shared]").count(), 1);
+        assert_eq!(text.matches("\n/robot/controller\n").count(), 1);
+        assert!(text.contains("gain: 1 → 4\n  scale: 2 → 5"));
+        assert!(text.contains("exact: 3 → 6"));
+        assert!(text.contains("Affected (2): /robot/controller, /robot/drive"));
+        assert!(text.contains("Overridden (1): /robot/sibling"));
+        assert!(text.contains("Unmatched: 1"));
+        assert!(!text.contains("Unmatched: 3"));
+        assert!(!text.contains("Defined by:"));
+        assert!(text.contains("future matching nodes may be affected"));
+        assert!(text.contains("YAML only; no live ROS writes."));
+        impact.impacts[0].parameters.pop();
+        assert!(
+            compact_save_review(
+                Path::new("robot.yaml"),
+                target,
+                &file,
+                &changes,
+                Some(&impact),
+                &[]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn compact_exact_save_has_no_redundant_impact_and_groups_skipped_shared() {
+        let target = "/robot/controller";
+        let file = Parameters::from([("gain".into(), value(1))]);
+        let changes = [Parameter {
+            name: "gain".into(),
+            value: value(2),
+        }];
+        let skipped = [
+            ("label".into(), "/robot/*".into()),
+            ("scale".into(), "/robot/*".into()),
+        ];
+        let text = compact_save_review(
+            Path::new("robot.yaml"),
+            target,
+            &file,
+            &changes,
+            None,
+            &skipped,
+        )
+        .unwrap();
+        assert!(text.contains("File: \"robot.yaml\""));
+        assert_eq!(text.matches(target).count(), 1);
+        assert!(text.contains("gain: 1 → 2"));
+        assert!(text.contains("Skipped shared parameters (2):\n  /robot/*: label, scale"));
+        assert!(text.contains("Shift+S: review all definitions"));
+        assert!(!text.contains("Affected"));
+        assert!(!text.contains("Warning: Visible"));
+        let plain =
+            compact_save_review(Path::new("robot.yaml"), target, &file, &changes, None, &[])
+                .unwrap();
+        assert!(!plain.contains("Skipped"));
+        assert!(!plain.contains("Defined by"));
     }
 
     #[test]

@@ -818,6 +818,199 @@ fn typed_selectors(path: &Path, origins: &Origins) -> Result<Values> {
         .collect()
 }
 
+// Native matching and ordered provenance are authoritative; reconstruct
+// only the parameter overlay from the native matched selector list.
+fn audited_effective(
+    path: &Path,
+    node: &str,
+    order: &[String],
+    source_values: &Values,
+) -> Result<(BTreeMap<String, Value>, EffectiveOrigins, Vec<String>)> {
+    if !valid_fqn(node) {
+        return Err("invalid concrete graph node; file not saved".into());
+    }
+    let (effective, provenance) = native::read_effective_provenance(path, node, true)?;
+    let provenance = provenance.ok_or("native source attribution unavailable; file not saved")?;
+    if provenance.selectors.as_slice() != order {
+        return Err("native selector order differs; file not saved".into());
+    }
+    let matched = provenance.matched_selectors.clone();
+    if !order
+        .iter()
+        .filter(|key| matched.contains(key))
+        .eq(matched.iter())
+    {
+        return Err("native matched selector order differs; file not saved".into());
+    }
+    let mut overlay = BTreeMap::new();
+    for selector in &matched {
+        for name in source_values
+            .get(selector)
+            .ok_or("unknown matched selector")?
+            .keys()
+        {
+            overlay.insert(name.clone(), selector.clone());
+        }
+    }
+    let verified = verified_origins(&effective, order, source_values, Some(provenance));
+    if !effective.keys().eq(verified.keys()) || verified != overlay {
+        return Err("native source attribution is unknown; file not saved".into());
+    }
+    Ok((effective, verified, matched))
+}
+
+pub(super) struct SharedCandidate {
+    pub(super) text: String,
+    pub(super) impacts: Vec<DefinitionImpact>,
+}
+
+// Group parameters only when they have the same winning selector and exactly
+// the same visible-node impact. Later overrides can differ per parameter.
+pub(super) struct DefinitionImpact {
+    pub(super) selector: String,
+    pub(super) parameters: Vec<String>,
+    pub(super) affected: Vec<String>,
+    pub(super) overridden: Vec<String>,
+    pub(super) unmatched: usize,
+}
+
+pub(super) fn save_shared_candidate(
+    source: &str,
+    target: &str,
+    shared: &str,
+    change: &Parameter,
+    nodes: &[String],
+) -> Result<SharedCandidate> {
+    if !selector::valid_selector(shared) || valid_fqn(shared) {
+        return Err("shared Save requires a wildcard selector".into());
+    }
+    save_reviewed_candidate(
+        source,
+        target,
+        std::slice::from_ref(change),
+        &BTreeMap::from([(change.name.clone(), shared.to_owned())]),
+        nodes,
+    )
+}
+
+// Edit existing winning exact/shared values in one byte-preserving candidate.
+// Audit native resolution before and after for each observed concrete node,
+// regardless of the number of parameters or selectors in the batch.
+pub(super) fn save_reviewed_candidate(
+    source: &str,
+    target: &str,
+    changes: &[Parameter],
+    reviewed_winners: &EffectiveOrigins,
+    nodes: &[String],
+) -> Result<SharedCandidate> {
+    if !valid_fqn(target) || changes.is_empty() {
+        return Err("shared Save requires a concrete node and changed parameters".into());
+    }
+    if nodes.len() > 128 {
+        return Err("graph exceeds 128 visible nodes; file not saved".into());
+    }
+    if !nodes.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err("visible graph has duplicate or unordered node names; file not saved".into());
+    }
+    if !nodes.iter().any(|node| node == target) {
+        return Err("selected node is not visible in graph; file not saved".into());
+    }
+    let (before_origins, order) = ordered_selector_origins(source, true)?;
+    let scratch = Scratch::new()?;
+    let before = scratch.0.join("before.yaml");
+    let after = scratch.0.join("after.yaml");
+    fs::write(&before, source)?;
+    let source_values = typed_selectors(&before, &before_origins)?;
+    let (effective, winners, _) = audited_effective(&before, target, &order, &source_values)?;
+    let mut expected = source_values.clone();
+    let mut edits = Vec::new();
+    let mut updates = BTreeMap::new();
+    for change in changes {
+        let name = &change.name;
+        if updates.contains_key(name) || !parameter_key(name) {
+            return Err("duplicate or unsupported save parameter; file not saved".into());
+        }
+        let origin = reviewed_winners
+            .get(name)
+            .filter(|origin| winners.get(name) == Some(*origin))
+            .ok_or("selected parameter no longer has the reviewed origin; file not saved")?;
+        let old = effective.get(name).ok_or("missing effective value")?;
+        let new = save_value(&change.value)?;
+        let location = before_origins
+            .get(origin)
+            .and_then(|names| names.get(name))
+            .ok_or("missing reviewed parameter origin")?;
+        collect_edits(source, location, old, &new, &mut edits)?;
+        expected
+            .get_mut(origin)
+            .ok_or("missing reviewed selector")?
+            .insert(name.clone(), new.clone());
+        updates.insert(
+            name.clone(),
+            (origin.clone(), new, Vec::new(), Vec::new(), 0_usize),
+        );
+    }
+    let candidate = replace_many(source, edits)?;
+    let (after_origins, after_order) = ordered_selector_origins(&candidate, true)?;
+    fs::write(&after, &candidate)?;
+    if after_order != order || typed_selectors(&after, &after_origins)? != expected {
+        return Err("candidate selector map differs from intended values; file not saved".into());
+    }
+
+    for node in nodes {
+        let (mut old_effective, old_winners, old_matched) =
+            audited_effective(&before, node, &order, &source_values)?;
+        let (new_effective, new_winners, new_matched) =
+            audited_effective(&after, node, &order, &expected)?;
+        if old_winners != new_winners || old_matched != new_matched {
+            return Err("candidate changed native selector resolution; file not saved".into());
+        }
+        for (name, (origin, value, affected, overridden, unmatched)) in &mut updates {
+            if old_winners
+                .get(name)
+                .is_some_and(|winner| winner.as_str() == origin.as_str())
+            {
+                old_effective.insert(name.clone(), value.clone());
+                affected.push(node.clone());
+            } else if old_matched.contains(origin) {
+                overridden.push(node.clone());
+            } else {
+                *unmatched += 1;
+            }
+        }
+        if old_effective != new_effective {
+            return Err("candidate changed unrelated effective values; file not saved".into());
+        }
+    }
+
+    let mut groups = BTreeMap::<_, Vec<String>>::new();
+    for (name, (origin, _, affected, overridden, unmatched)) in updates {
+        if !affected.iter().any(|node| node == target) {
+            return Err("selected concrete node not affected; file not saved".into());
+        }
+        groups
+            .entry((origin, affected, overridden, unmatched))
+            .or_default()
+            .push(name);
+    }
+    let impacts = groups
+        .into_iter()
+        .map(
+            |((selector, affected, overridden, unmatched), parameters)| DefinitionImpact {
+                selector,
+                parameters,
+                affected,
+                overridden,
+                unmatched,
+            },
+        )
+        .collect();
+    Ok(SharedCandidate {
+        text: candidate,
+        impacts,
+    })
+}
+
 // Save only existing, winning exact values. Never add a selector or parameter,
 // change declaration order, or edit a shared declaration implicitly.
 pub(super) fn save_effective_candidate(
@@ -1020,6 +1213,138 @@ mod tests {
     }
 
     #[test]
+    fn shared_save_distinguishes_real_winners_overrides_and_nonmatches() {
+        let source = concat!(
+            "/robot/*:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7\n",
+            "/robot/sibling:\n  ros__parameters:\n    gain: 9.0\n",
+            "/other/node:\n  ros__parameters:\n    other: 4\n",
+        );
+        let nodes = [
+            "/no_match/node".into(),
+            "/other/node".into(),
+            "/robot/controller".into(),
+            "/robot/future".into(),
+            "/robot/sibling".into(),
+        ];
+        let plan = save_shared_candidate(
+            source,
+            "/robot/controller",
+            "/robot/*",
+            &double_change("gain", 2.0),
+            &nodes,
+        )
+        .unwrap();
+        assert_eq!(plan.text, source.replace("gain: 1.0", "gain: 2.0"));
+        assert_eq!(
+            plan.impacts[0].affected,
+            ["/robot/controller", "/robot/future"]
+        );
+        assert_eq!(plan.impacts[0].overridden, ["/robot/sibling"]);
+        assert_eq!(plan.impacts[0].unmatched, 2);
+        assert!(
+            save_shared_candidate(
+                source,
+                "/robot/sibling",
+                "/robot/*",
+                &double_change("gain", 2.0),
+                &nodes,
+            )
+            .is_err()
+        );
+        let mut duplicate = nodes.to_vec();
+        duplicate.push("/robot/sibling".into());
+        assert!(
+            save_shared_candidate(
+                source,
+                "/robot/controller",
+                "/robot/*",
+                &double_change("gain", 2.0),
+                &duplicate,
+            )
+            .is_err()
+        );
+        let scratch = Scratch::new().unwrap();
+        let path = scratch.0.join("before.yaml");
+        fs::write(&path, source).unwrap();
+        let (origins, order) = ordered_selector_origins(source, true).unwrap();
+        let mut values = typed_selectors(&path, &origins).unwrap();
+        // Force unknown/inconsistent source attribution without guessing
+        // native matching. The audit rejects even when the graph node is exact.
+        values
+            .get_mut("/robot/*")
+            .unwrap()
+            .insert("gain".into(), Value::Double(3.0_f64.to_bits()));
+        assert!(audited_effective(&path, "/robot/controller", &order, &values).is_err());
+    }
+
+    #[test]
+    fn bulk_save_groups_only_identical_impacts_and_preserves_overrides() {
+        let source = concat!(
+            "/**:\n  ros__parameters:\n    global: 1.0 # comment\n",
+            "/robot/*:\n  ros__parameters:\n    gain: 1.0\n    scale: 1.0\n    offset: 1.0\n",
+            "/robot/controller:\n  ros__parameters:\n    exact: 1.0\n",
+            "/robot/sibling:\n  ros__parameters:\n    gain: 9.0\n",
+        );
+        let target = "/robot/controller";
+        let nodes = [
+            "/other/node".into(),
+            target.into(),
+            "/robot/future".into(),
+            "/robot/sibling".into(),
+        ];
+        let changes =
+            ["global", "gain", "scale", "offset", "exact"].map(|name| double_change(name, 2.0));
+        let (_, _, winners) = read_tui_text(source, target).unwrap();
+        let plan = save_reviewed_candidate(source, target, &changes, &winners, &nodes).unwrap();
+        assert_eq!(plan.text, source.replace(": 1.0", ": 2.0"));
+        assert_eq!(plan.impacts.len(), 4);
+        let global = plan.impacts.iter().find(|g| g.selector == "/**").unwrap();
+        assert_eq!(global.parameters, ["global"]);
+        assert_eq!(global.affected, nodes);
+        let exact = plan.impacts.iter().find(|g| g.selector == target).unwrap();
+        assert_eq!(exact.parameters, ["exact"]);
+        assert_eq!(exact.affected, [target]);
+        assert_eq!(exact.unmatched, 3);
+        let gain = plan
+            .impacts
+            .iter()
+            .find(|g| g.parameters == ["gain"])
+            .unwrap();
+        assert_eq!(gain.selector, "/robot/*");
+        assert_eq!(gain.affected, [target, "/robot/future"]);
+        assert_eq!(gain.overridden, ["/robot/sibling"]);
+        assert_eq!(gain.unmatched, 1);
+        let group = plan
+            .impacts
+            .iter()
+            .find(|g| g.parameters == ["offset", "scale"])
+            .unwrap();
+        assert_eq!(group.affected, [target, "/robot/future", "/robot/sibling"]);
+        assert!(group.overridden.is_empty());
+        assert_eq!(
+            read_effective_text(&plan.text, "/robot/sibling").unwrap()["gain"],
+            Value::Double(9.0_f64.to_bits())
+        );
+
+        let mut wrong = winners.clone();
+        wrong.insert("gain".into(), "/**".into());
+        assert!(save_reviewed_candidate(source, target, &changes, &wrong, &nodes).is_err());
+        let mut duplicate = changes.to_vec();
+        duplicate.push(double_change("gain", 3.0));
+        assert!(save_reviewed_candidate(source, target, &duplicate, &winners, &nodes).is_err());
+        let mut missing = changes.to_vec();
+        missing.push(double_change("missing", 3.0));
+        assert!(save_reviewed_candidate(source, target, &missing, &winners, &nodes).is_err());
+        let mut invalid = changes.to_vec();
+        invalid[0].value = ParameterValue {
+            type_: 2,
+            integer_value: 2,
+            ..Default::default()
+        };
+        assert!(save_reviewed_candidate(source, target, &invalid, &winners, &nodes).is_err());
+    }
+
+    #[test]
     fn effective_save_updates_only_existing_winning_exact_value() {
         let shared = "/robot/**:\n  ros__parameters:\n    gain: 1.0 # shared\n    other: 7\n";
         assert!(
@@ -1146,6 +1471,7 @@ mod tests {
         ]);
         let provenance = |selectors, selector: &str| {
             Some(native::Provenance {
+                matched_selectors: order.clone(),
                 selectors,
                 origins: BTreeMap::from([("gain".into(), selector.into())]),
             })

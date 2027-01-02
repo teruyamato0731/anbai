@@ -140,8 +140,12 @@ def demo(direction):
         os.write(master, b" ")
         wait(b"gain", b"1.25", b"a: apply")
         os.write(master, b"a" if direction == "apply" else b"s")
-        wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)",
-             b"File YAML -> Live ROS" if direction == "apply" else b"File YAML <- Live ROS")
+        if direction == "apply":
+            wait(b"CONFIRM", b"Before", b"After", b"3 parameter(s)", b"File YAML -> Live ROS")
+        else:
+            wait(b"CONFIRM", b"3 parameter(s)", b"File YAML <- Live ROS",
+                 "gain: 1.0 → 1.25".encode(), "enabled: true → false".encode(),
+                 'label: "file" → "node"'.encode())
         os.write(master, b"y")
         wait(b"applied 3 parameter(s)" if direction == "apply" else b"saved 3 parameter(s)")
         os.write(master, b"q")

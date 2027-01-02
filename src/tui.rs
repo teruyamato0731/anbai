@@ -133,7 +133,7 @@ fn direction_style(direction: Direction) -> Style {
     Style::default()
         .fg(match direction {
             Direction::Apply => LIVE_COLOR,
-            Direction::Save => FILE_COLOR,
+            Direction::Save | Direction::SaveShared => FILE_COLOR,
         })
         .add_modifier(Modifier::BOLD)
 }
@@ -151,6 +151,7 @@ fn direction_heading(direction: Direction, compact: bool, count: usize) -> Line<
     let (action, arrow) = match direction {
         Direction::Apply => ("Apply", " -> "),
         Direction::Save => ("Save", " <- "),
+        Direction::SaveShared => ("Shared Save", " <- "),
     };
     let (file, live) = if compact {
         ("File", "Live")
@@ -303,6 +304,13 @@ fn shortcut_line(
     }
     if effective {
         items.retain(|(label, _)| !matches!(*label, "e: edit" | "e"));
+        items.insert(
+            2,
+            (
+                if wide { "S: save all" } else { "S: all" },
+                direction_style(Direction::SaveShared),
+            ),
+        );
         items.insert(0, ("Node only", Style::default().fg(Color::Yellow)));
     }
     let mut spans = Vec::new();
@@ -345,10 +353,18 @@ fn preview_text(description: &str) -> Text<'_> {
         description
             .lines()
             .map(|line| {
-                let style = if line.starts_with("Warning:") {
+                let style = if line.starts_with("Warning:")
+                    || line.starts_with("Skipped shared parameters")
+                {
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
+                } else if line.starts_with('/') && line.ends_with("  [shared]") {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else if line.starts_with('/') {
+                    Style::default().fg(FILE_COLOR).add_modifier(Modifier::BOLD)
                 } else if line.starts_with("  Before:") {
                     Style::default().fg(Color::Yellow)
                 } else if line.starts_with("  After:") {
@@ -673,7 +689,9 @@ impl App {
                 {
                     return Action::Execute;
                 }
-                KeyCode::Char('n') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc
+                    if key.kind == KeyEventKind::Press =>
+                {
                     self.preview = None;
                     self.can_confirm = false;
                     self.notice = None;
@@ -707,6 +725,24 @@ impl App {
                 // The old detail row cannot survive a refreshed snapshot.
                 self.panel = None;
                 return Action::EditParameter(name);
+            }
+            if key.code == KeyCode::Char('s')
+                && self.effective
+                && key.kind == KeyEventKind::Press
+                && key.modifiers == KeyModifiers::NONE
+                && self.has_snapshot
+                && !self.must_refresh
+                && let ReadOnlyPanel::Detail { row, .. } = panel
+                && self.rows[*row].status == Status::Different
+                && let Some(selector) = &self.rows[*row].origin
+                && !crate::valid_fqn(selector)
+            {
+                let scope = Scope::SharedParameter {
+                    name: self.rows[*row].name.clone(),
+                    selector: selector.clone(),
+                };
+                self.pending_detail = self.panel.take();
+                return Action::Prepare(Direction::SaveShared, scope);
             }
             if matches!(key.code, KeyCode::Char('a') | KeyCode::Char('s'))
                 && key.kind == KeyEventKind::Press
@@ -814,6 +850,16 @@ impl App {
                     && key.modifiers == KeyModifiers::NONE =>
             {
                 return Action::Edit;
+            }
+            KeyCode::Char('S')
+                if key.kind == KeyEventKind::Press
+                    && (key.modifiers == KeyModifiers::SHIFT
+                        || key.modifiers == KeyModifiers::NONE)
+                    && self.effective
+                    && self.has_snapshot
+                    && !self.must_refresh =>
+            {
+                return Action::Prepare(Direction::SaveShared, Scope::SharedAll);
             }
             KeyCode::Char('a') | KeyCode::Char('s')
                 if key.kind == KeyEventKind::Press
@@ -1124,6 +1170,7 @@ impl App {
                 Job::Refresh => "Refreshing...",
                 Job::Prepare(Direction::Apply) => "Preparing apply...",
                 Job::Prepare(Direction::Save) => "Preparing save...",
+                Job::Prepare(Direction::SaveShared) => "Preparing shared save...",
                 Job::Execute | Job::RefreshAfterWrite => unreachable!(),
             };
             Line::from(vec![
@@ -1219,7 +1266,6 @@ impl App {
             return;
         }
         if let Some(preview) = &mut self.preview {
-            self.can_confirm = preview.plan.count() != 0;
             render_plan(
                 frame,
                 preview.plan.direction(),
@@ -1228,6 +1274,9 @@ impl App {
                 preview.plan.description(),
                 &mut preview.scroll,
             );
+            self.can_confirm = preview.plan.count() != 0
+                && (preview.plan.direction() != Direction::SaveShared
+                    || preview.scroll.offset == preview.scroll.max);
             return;
         }
         if let Some(panel) = &mut self.panel {
@@ -1284,7 +1333,9 @@ Effective YAML: node only\n\
 a        Apply all effective values to the selected node only.\n\
 a in details: apply this parameter only.\n\
 s        Save exact definitions only; skip shared parameters.\n\
-s in details: save this parameter only.\n\
+S        Save all winning exact and shared definitions; review impact.\n\
+s in details: save this parameter; shared definitions require impact review.\n\
+Shared Save: Enter/y confirms after full review; Esc/n cancels.\n\
 Editor disabled for wildcard files.\n\
 Enter/y confirms; Esc/n cancels.\n\n\
 d        Toggle differences\n\
@@ -1428,7 +1479,23 @@ fn render_detail(
     let name = detail_value(&row.name.escape_debug().to_string());
     let columns_available =
         area.width >= 80 && area.height >= 10 && name.width() <= usize::from(area.width);
-    let controls = if effective && row.status == Status::Different {
+    let shared_edit = effective
+        && row.status == Status::Different
+        && row
+            .origin
+            .as_ref()
+            .is_some_and(|selector| !crate::valid_fqn(selector));
+    let controls = if shared_edit {
+        if columns_available && prefer_columns {
+            "a: apply this | s: save shared | Esc: close | j/k: scroll | v: stack"
+        } else if columns_available {
+            "a: apply this | s: save shared | Esc: close | j/k: scroll | v: side by side"
+        } else if area.width >= 75 {
+            "a: apply this | s: save shared | Esc: close | j/k: scroll"
+        } else {
+            "a:apply s:shared Esc:close"
+        }
+    } else if effective && row.status == Status::Different {
         if columns_available && prefer_columns {
             "a: apply this | s: save this | Esc: close | j/k: scroll | v: stack"
         } else if columns_available {
@@ -1665,6 +1732,7 @@ fn render_plan(
         let (action, arrow) = match direction {
             Direction::Apply => ("CONFIRM Apply: ", " -> "),
             Direction::Save => ("CONFIRM Save: ", " <- "),
+            Direction::SaveShared => ("CONFIRM Shared Save: ", " <- "),
         };
         Line::from(vec![
             Span::styled(action, direction_style(direction)),
@@ -1707,6 +1775,8 @@ fn render_plan(
 
     if count == 0 {
         frame.render_widget(Paragraph::new("Esc/n: close | j/k: scroll"), footer);
+    } else if direction == Direction::SaveShared && scroll.offset < scroll.max {
+        frame.render_widget(Paragraph::new("Scroll to end | Esc/n: cancel"), footer);
     } else if !bordered && total > usize::from(body.height) {
         let position = format!("{last}/{total}");
         let [controls, indicator] = Layout::horizontal([
@@ -2695,6 +2765,52 @@ mod tests {
     }
 
     #[test]
+    fn shared_save_requires_different_known_shared_detail() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (origin, status, expected) in [
+            (Some("/robot/*"), Status::Different, true),
+            (Some("/robot/controller"), Status::Different, false),
+            (None, Status::Different, false),
+            (Some("/robot/*"), Status::Same, false),
+            (Some("/robot/*"), Status::TypeMismatch, false),
+        ] {
+            let mut app = App::new();
+            let mut row = entry("gain", status);
+            row.origin = origin.map(str::to_owned);
+            finish(&mut app, Output::Refreshed(Ok((vec![row], true))));
+            assert!(
+                app.handle(press(KeyCode::Char('S')))
+                    == Action::Prepare(Direction::SaveShared, Scope::SharedAll)
+            );
+            assert!(app.handle(press(KeyCode::Enter)) == Action::None);
+            let text = display(&mut app, 110, 24);
+            assert_eq!(text.contains("s: save shared"), expected, "{text}");
+            assert!(
+                app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT)) == Action::None
+            );
+            let action = app.handle(press(KeyCode::Char('s')));
+            if expected {
+                assert!(
+                    action
+                        == Action::Prepare(
+                            Direction::SaveShared,
+                            Scope::SharedParameter {
+                                name: "gain".into(),
+                                selector: "/robot/*".into(),
+                            },
+                        )
+                );
+            } else if status == Status::Different {
+                assert!(
+                    action == Action::Prepare(Direction::Save, Scope::Parameter("gain".into()))
+                );
+            } else {
+                assert!(action == Action::None);
+            }
+        }
+    }
+
+    #[test]
     fn effective_snapshot_allows_sync_but_not_editor() {
         let mut app = App::new();
         finish(
@@ -2716,6 +2832,14 @@ mod tests {
         assert!(
             app.handle(press('s')) == Action::Prepare(Direction::Save, Scope::ExactDefinitions)
         );
+        assert!(
+            app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT))
+                == Action::Prepare(Direction::SaveShared, Scope::SharedAll)
+        );
+        assert!(
+            app.handle(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::CONTROL)) == Action::None
+        );
+        assert!(display(&mut app, 110, 24).contains("S: save all"));
         assert!(app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) == Action::None);
         assert!(app.handle(press('e')) == Action::None);
         let details = display(&mut app, 110, 24);

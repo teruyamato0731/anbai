@@ -21,6 +21,7 @@ struct effective_handle {
   // Populated atomically only after the ordered native sequence agrees with
   // the whole-file API. Rust separately verifies the source AST.
   std::vector<std::string> selectors;
+  std::vector<std::string> matched_selectors;
   std::map<std::string, std::string> origins;
 };
 
@@ -60,6 +61,7 @@ void collect_origins(effective_handle& handle, const char* path, const char* fqn
   if (!owner || !rcl_parse_yaml_file(path, owner.get())) return;
   std::set<std::string> unique_selectors;
   std::vector<std::string> selectors;
+  std::vector<std::string> matched_selectors;
   std::map<std::string, std::string> origins;
   Parameters concatenated;
 
@@ -86,6 +88,7 @@ void collect_origins(effective_handle& handle, const char* path, const char* fqn
     const auto matched = rclcpp::parameter_map_from(&view, fqn);
     if (matched.empty()) continue;
     if (matched.size() != 1 || matched.count(fqn) != 1) return;
+    matched_selectors.push_back(selector);
     for (const auto& parameter : matched.at(fqn)) {
       concatenated.push_back(parameter);
       origins.insert_or_assign(parameter.get_name(), selector);
@@ -97,22 +100,25 @@ void collect_origins(effective_handle& handle, const char* path, const char* fqn
     return;
   }
   handle.selectors = std::move(selectors);
+  handle.matched_selectors = std::move(matched_selectors);
   handle.origins = std::move(origins);
 }
 } // namespace
 
 extern "C" effective_handle* anbai_effective_open(
-    const char* path, const char* fqn, int with_origins) noexcept {
+    const char* path, const char* fqn, int with_origins, int allow_unmatched) noexcept {
   try {
     if (!path || !fqn || fqn[0] != '/') return nullptr;
     auto parameters = rclcpp::parameter_map_from_yaml_file(path, fqn);
     const auto selected = parameters.find(fqn);
-    if (selected == parameters.end()) return nullptr;
+    if (selected == parameters.end() && (!allow_unmatched || !parameters.empty())) return nullptr;
+    const Parameters empty;
+    const auto& full = selected == parameters.end() ? empty : selected->second;
     std::map<std::string, rclcpp::Parameter> effective;
     // rclcpp resolves selectors and returns matching parameters in declaration
     // order. Its startup resolver assigns successive values by name, so retain
     // the last value rather than defining a separate selector precedence.
-    for (const auto& parameter : selected->second) {
+    for (const auto& parameter : full) {
       effective.insert_or_assign(parameter.get_name(), parameter);
     }
     auto handle = std::make_unique<effective_handle>();
@@ -123,7 +129,7 @@ extern "C" effective_handle* anbai_effective_open(
       // A failed provenance check must not invent origins or prevent a
       // usable read-only effective-value comparison.
       try {
-        collect_origins(*handle, path, fqn, selected->second);
+        collect_origins(*handle, path, fqn, full);
       } catch (...) {
         handle->selectors.clear();
         handle->origins.clear();
@@ -151,6 +157,16 @@ extern "C" std::size_t anbai_effective_selector_count(const effective_handle* ha
 extern "C" const char* anbai_effective_selector(
     const effective_handle* handle, std::size_t index) noexcept {
   return handle && index < handle->selectors.size() ? handle->selectors[index].c_str() : nullptr;
+}
+
+extern "C" std::size_t anbai_effective_matched_count(const effective_handle* handle) noexcept {
+  return handle ? handle->matched_selectors.size() : 0;
+}
+
+extern "C" const char* anbai_effective_matched(
+    const effective_handle* handle, std::size_t index) noexcept {
+  return handle && index < handle->matched_selectors.size() ?
+    handle->matched_selectors[index].c_str() : nullptr;
 }
 
 extern "C" const char* anbai_effective_origin(
