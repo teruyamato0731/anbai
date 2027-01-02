@@ -32,6 +32,7 @@ source_commit=$(git rev-parse HEAD)
 python3 -B packaging/test_release_inventory.py
 python3 -B packaging/test_release_package.py
 python3 -B packaging/test_release_prepare.py
+python3 -B packaging/test_prepare_image.py
 
 docker pull --platform "linux/$arch" "$image"
 [[ $(docker image inspect --format "{{.Architecture}}" "$image") == "$arch" ]]

@@ -19,7 +19,7 @@ bash packaging/verify.sh "$out"
 For Lyrical use `lyrical ros:lyrical-ros-base-resolute` with a new empty output
 directory. Run on a native AMD64 or ARM64 host; the architecture is detected and verified. The output contains
 the archive, checksums, build information and the third-party inventory.
-The release-candidate workflow builds both native architectures and uploads each verified candidate archive and audit records as a separate artifact. These candidates are not GitHub Release assets.
+The release-candidate workflow builds both native architectures, checks a scratch binary carrier and downstream ROS image using the same archive, and uploads each verified candidate archive and audit records as a separate artifact. These candidates are not GitHub Release assets.
 
 
 ## Prepare a release
@@ -91,3 +91,27 @@ gh release download "$tag" --dir "$download" \
 cmp "$out/SHA256SUMS" "$download/SHA256SUMS" &&
   (cd "$download" && sha256sum -c SHA256SUMS)
 ```
+
+
+## Publish the binary carrier images
+
+The carrier is a separate distribution format, not the disposable demo or a ROS runtime.
+It contains the exact release executable at `/anbai` and the original archive's
+license, third-party notices and build records at `/usr/share/doc/anbai/`, with
+no shell, ROS libraries or package manager.
+
+After publishing and verifying the GitHub Release archives, explicitly run:
+
+```sh
+gh workflow run binary-image.yml --ref main -f tag=vVERSION
+```
+
+The workflow accepts a published stable release only. It checks out the release
+tag's commit, downloads the four published archives and SHA256SUMS, verifies
+each archive's source, binary, architecture and notices, then builds and tests
+the carrier on both native architectures. It publishes the exact tested
+architecture images and creates one two-platform manifest per ROS distribution.
+It does not recompile the release binary, create a GitHub Release, or publish a
+floating latest tag. Review the first package's GHCR visibility and verify anonymous
+pulls before announcing these images. The tags are `vVERSION-jazzy` and
+`vVERSION-lyrical`. Do not republish an existing version with modified release assets.

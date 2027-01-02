@@ -42,6 +42,27 @@ Make sure `$HOME/.local/bin` is on your PATH. Source the matching ROS
 environment before running anbai. Keep the downloaded archive or its
 extracted `LICENSE` and `THIRD_PARTY/` materials for reference.
 
+## Use the binary carrier in a Docker build
+
+The versioned binary carrier (starting with releases that publish it) is intended
+for copying anbai into your existing ROS 2 image. It is **not** a runnable
+container: it contains no shell or ROS shared libraries. Select the same ROS
+distribution on both stages and use a matching Ubuntu/ROS runtime. For example,
+once v0.3.0's carrier is published:
+
+```dockerfile
+FROM ghcr.io/teruyamato0731/anbai:v0.3.0-jazzy AS anbai
+FROM ros:jazzy-ros-base-noble
+COPY --from=anbai /anbai /usr/local/bin/anbai
+COPY --from=anbai /usr/share/doc/anbai/ /usr/share/doc/anbai/
+```
+
+For Lyrical, use the `-lyrical` carrier tag and `ros:lyrical-ros-base-resolute`.
+Both carrier tags select the matching AMD64 or ARM64 binary automatically.
+Source the matching ROS environment before running anbai, and keep the
+license and notices with the installed binary. See the [release packaging guide](../packaging/README.md)
+for the verification and publication process.
+
 ## Build from source
 
 Use a sourced ROS 2 environment that provides the generated Rust interfaces,
