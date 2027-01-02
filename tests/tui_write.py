@@ -426,9 +426,9 @@ def test_wildcard(directory):
                   b"No YAML changes; other nodes unchanged.", *extra)
 
     with Terminal(path, TARGET, effective=True) as term:
-        # Editor remains disabled for wildcard files.
-        term.press(b"e?")
-        term.wait(b"Effective YAML: node only", b"Editor disabled for wildcard files")
+        # Effective-mode help explains editor jumps to the winning definition.
+        term.press(b"?")
+        term.wait(b"Effective YAML: node only", b"Edit YAML")
         term.press(b"?")
         term.wait(b"Node only", b"a: apply")
         preview(term, b"Scope: all effective parameters for this node only",

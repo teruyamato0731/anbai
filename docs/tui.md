@@ -94,9 +94,9 @@ The entire typed selector map and selector order are validated for the
 candidate, followed by native effective resolution and attribution for the
 target. The existing source identity/byte and live rechecks, atomic replacement,
 and confirmation apply. Shared definitions, other nodes' effective values,
-and live ROS parameters remain unchanged. The external editor shortcut
-remains disabled for wildcard files. CLI Apply and Save use the same effective
-write plans; CLI Preview remains exact-selector only.
+and live ROS parameters remain unchanged. The external editor can open the YAML or jump to the current verified winning
+definition. CLI Apply and Save use the same effective write plans; CLI Preview
+remains exact-selector only.
 
 ### Explicit shared selector Save
 
@@ -215,12 +215,16 @@ example `EDITOR='code --wait'`. The TUI restores the terminal while the editor
 runs and reads a fresh snapshot when it exits, including on nonzero exit.
 Editing does not apply any values to ROS; use an explicit Apply afterward.
 From the parameter detail panel (Enter), press `e` to open the YAML at the
-selected parameter's value (the first item for arrays). Simple nano, vim/nvim,
+selected parameter's value (the first item for arrays). In a wildcard file,
+the current YAML is re-resolved with rclcpp at launch and the verified winning
+selector is used; if its origin is unavailable, the editor opens the whole
+file without guessing a location. Editing a shared declaration may affect
+other current and future nodes on their next load. Simple nano, vim/nvim,
 emacs/emacsclient and VS Code/VSCodium commands (including flags such as
 `EDITOR='code --wait'`) receive a line and column. Generic vi, or a nano/Emacs
 line prefix containing tabs or non-ASCII characters, uses line-only navigation
 rather than guessing the editor's display column. The current YAML source is read
-at launch, including exact node and nested parameter keys. If the source location
+at launch, including exact, shared and nested parameter keys. If the source location
 is absent or the configured editor does not support this jump, the whole file
 is opened instead. After the editor closes, the comparison is refreshed and
 the selected parameter is retained if it still exists. The shortcut is

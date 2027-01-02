@@ -363,9 +363,20 @@ pub(super) struct SourcePosition {
 }
 
 fn parameter_position(source: &str, node: &str, parameter: &str) -> Result<SourcePosition> {
-    let origins = origins(source)?;
+    let origins = selector_origins(source, true)?;
+    let selector = if origins.keys().any(|key| !valid_fqn(key)) {
+        // Re-resolve the current source with the native rclcpp API. The
+        // selector displayed in a previous TUI snapshot is not authoritative.
+        let (_, winners) = read_effective_text_impl(source, node, true)?;
+        winners
+            .get(parameter)
+            .ok_or("effective parameter origin unavailable")?
+            .clone()
+    } else {
+        node.to_owned()
+    };
     let location = origins
-        .get(node)
+        .get(&selector)
         .and_then(|names| names.get(parameter))
         .ok_or("target parameter not found in YAML")?;
     let start = match location {
@@ -1600,6 +1611,39 @@ mod tests {
                 plain_column: None,
             }
         );
+    }
+
+    #[test]
+    fn wildcard_editor_position_follows_current_verified_winner() {
+        let shared = "/**:\n  ros__parameters:\n    gain: 1.0\n/robot/*:\n  ros__parameters:\n    gain: 2.0\n";
+        assert_eq!(
+            parameter_position(shared, "/robot/drive", "gain")
+                .unwrap()
+                .line,
+            6
+        );
+        let exact = format!("{shared}/robot/drive:\n  ros__parameters:\n    gain: 3.0\n");
+        assert_eq!(
+            parameter_position(&exact, "/robot/drive", "gain")
+                .unwrap()
+                .line,
+            9
+        );
+        assert_eq!(
+            parameter_position(&exact, "/robot/arm", "gain")
+                .unwrap()
+                .line,
+            6
+        );
+        let later_shared = format!("{exact}/**/drive:\n  ros__parameters:\n    gain: 4.0\n");
+        assert_eq!(
+            parameter_position(&later_shared, "/robot/drive", "gain")
+                .unwrap()
+                .line,
+            12
+        );
+        assert!(parameter_position(shared, "/robot/drive", "live_only").is_err());
+        assert!(parameter_position(&format!("{shared}{shared}"), "/robot/drive", "gain").is_err());
     }
 
     #[test]
